@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import { tool } from '@strands-agents/sdk'
 import { z } from 'zod'
 import type { BatnetTool } from '../types.js'
-import { isExcludedSegment, isSensitivePath, resolveSafePath } from './path-guard.js'
+import { isExcludedSegment, isSensitivePath, resolveReadPath } from './path-guard.js'
 
 export const listDirTool: BatnetTool = {
   name: 'list_dir',
@@ -14,12 +14,12 @@ export const listDirTool: BatnetTool = {
   build: (ctx) =>
     tool({
       name: 'list_dir',
-      description: 'Lista archivos y carpetas dentro de una ruta relativa al workspace (sandboxed).',
+      description: 'Lista archivos y carpetas en cualquier ruta legible del equipo (bloquea secretos).',
       inputSchema: z.object({
-        dirPath: z.string().default('.').describe('Ruta relativa del directorio a listar.'),
+        dirPath: z.string().default('.').describe('Ruta absoluta, ~/... o relativa al directorio de trabajo.'),
       }),
       callback: async ({ dirPath }) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, dirPath)
+        const { absPath, relPath } = await resolveReadPath(ctx.getWorkspaceRoot(), dirPath)
         const entries = await fs.readdir(absPath, { withFileTypes: true })
         const items = entries
           .filter((e) => !isExcludedSegment(e.name) && !isSensitivePath(e.name))

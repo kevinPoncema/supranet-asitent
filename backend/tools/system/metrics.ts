@@ -24,7 +24,7 @@ export const systemMetricsTool: BatnetTool = {
 
         let disk: { totalGb: number; freeGb: number; usedPercent: number } | null = null
         try {
-          const stats = await fs.statfs(ctx.workspaceRoot)
+          const stats = await fs.statfs(ctx.getWorkspaceRoot())
           const totalBytes = Number(stats.blocks) * Number(stats.bsize)
           const freeBytes = Number(stats.bavail) * Number(stats.bsize)
           disk = {

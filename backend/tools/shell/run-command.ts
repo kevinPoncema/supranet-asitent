@@ -32,7 +32,7 @@ export const runCommandTool: BatnetTool = {
           throw new Error(classification.reason)
         }
 
-        const safeCwd = await resolveSafePath(ctx.workspaceRoot, cwd)
+        const safeCwd = await resolveSafePath(ctx.getWorkspaceRoot(), cwd)
 
         if (!classification.readOnly) {
           const decision = await ctx.requestApproval(

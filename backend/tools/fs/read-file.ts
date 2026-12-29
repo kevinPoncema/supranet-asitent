@@ -2,7 +2,7 @@ import fs from 'node:fs/promises'
 import { tool } from '@strands-agents/sdk'
 import { z } from 'zod'
 import type { BatnetTool } from '../types.js'
-import { resolveSafePath } from './path-guard.js'
+import { resolveReadPath } from './path-guard.js'
 
 const MAX_BYTES = 120 * 1024
 
@@ -16,14 +16,14 @@ export const readFileTool: BatnetTool = {
   build: (ctx) =>
     tool({
       name: 'read_file',
-      description: 'Lee un archivo dentro del workspace con rango opcional de líneas.',
+      description: 'Lee cualquier archivo de texto legible (absoluto, ~/... o relativo; bloquea secretos).',
       inputSchema: z.object({
-        filePath: z.string().min(1).describe('Ruta relativa del archivo dentro del workspace.'),
+        filePath: z.string().min(1).describe('Ruta absoluta, ~/... o relativa del archivo.'),
         startLine: z.number().int().min(1).optional().describe('Línea inicial (1-indexada).'),
         endLine: z.number().int().min(1).optional().describe('Línea final inclusiva (1-indexada).'),
       }),
       callback: async ({ filePath, startLine, endLine }) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, filePath)
+        const { absPath, relPath } = await resolveReadPath(ctx.getWorkspaceRoot(), filePath)
         const stat = await fs.stat(absPath)
         if (!stat.isFile()) {
           throw new Error(`La ruta "${relPath}" no es un archivo regular.`)

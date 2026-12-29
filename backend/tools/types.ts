@@ -16,7 +16,7 @@ export interface BatnetToolResult {
 }
 
 export interface ToolExecutionContext {
-  workspaceRoot: string
+  getWorkspaceRoot: () => string
   dataDir: string
   commandTimeoutMs: number
   webSearchApiKey: string

@@ -22,7 +22,7 @@ export const editFileTool: BatnetTool = {
         reason: z.string().default('Edición solicitada por el agente.').describe('Motivo del cambio.'),
       }),
       callback: async ({ filePath, target, replacement, reason }, toolContext) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, filePath)
+        const { absPath, relPath } = await resolveSafePath(ctx.getWorkspaceRoot(), filePath)
         const before = await fs.readFile(absPath, 'utf8')
         if (!before.includes(target)) {
           throw new Error(`No se encontró el bloque exacto a reemplazar en "${relPath}".`)

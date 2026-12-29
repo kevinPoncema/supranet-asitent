@@ -23,10 +23,10 @@ export const deleteOrMoveTool: BatnetTool = {
         reason: z.string().default('Operación destructiva solicitada por el agente.'),
       }),
       callback: async ({ action, sourcePath, destinationPath, reason }, toolContext) => {
-        const src = await resolveSafePath(ctx.workspaceRoot, sourcePath)
+        const src = await resolveSafePath(ctx.getWorkspaceRoot(), sourcePath)
         const dst =
           action === 'move'
-            ? await resolveSafePath(ctx.workspaceRoot, destinationPath || '', { allowMissing: true })
+            ? await resolveSafePath(ctx.getWorkspaceRoot(), destinationPath || '', { allowMissing: true })
             : null
 
         if (action === 'move' && !destinationPath) {

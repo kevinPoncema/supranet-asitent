@@ -3,7 +3,7 @@ import path from 'node:path'
 import { tool } from '@strands-agents/sdk'
 import { z } from 'zod'
 import type { BatnetTool } from '../types.js'
-import { isExcludedSegment, isSensitivePath, resolveSafePath, toWorkspaceRelative } from './path-guard.js'
+import { isExcludedSegment, isSensitivePath, resolveReadPath, toWorkspaceRelative } from './path-guard.js'
 
 async function walkFiles(
   rootReal: string,
@@ -48,12 +48,12 @@ export const findFilesTool: BatnetTool = {
         limit: z.number().int().min(1).max(100).default(40),
       }),
       callback: async ({ query, dirPath, limit }) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, dirPath)
+        const { absPath, relPath } = await resolveReadPath(ctx.getWorkspaceRoot(), dirPath)
         const files: string[] = []
-        await walkFiles(ctx.workspaceRoot, absPath, 1500, files)
+        await walkFiles(ctx.getWorkspaceRoot(), absPath, 1500, files)
         const q = query.toLowerCase()
         const matches = files
-          .map((f) => toWorkspaceRelative(ctx.workspaceRoot, f))
+          .map((f) => toWorkspaceRelative(ctx.getWorkspaceRoot(), f))
           .filter((rel) => rel.toLowerCase().includes(q))
           .slice(0, limit)
 
@@ -81,9 +81,9 @@ export const grepTextTool: BatnetTool = {
         limit: z.number().int().min(1).max(100).default(40),
       }),
       callback: async ({ pattern, dirPath, isRegex, limit }) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, dirPath)
+        const { absPath, relPath } = await resolveReadPath(ctx.getWorkspaceRoot(), dirPath)
         const files: string[] = []
-        await walkFiles(ctx.workspaceRoot, absPath, 800, files)
+        await walkFiles(ctx.getWorkspaceRoot(), absPath, 800, files)
         const matcher = isRegex ? new RegExp(pattern, 'i') : null
         const needle = pattern.toLowerCase()
         const hits: Array<{ path: string; line: number; text: string }> = []
@@ -112,7 +112,7 @@ export const grepTextTool: BatnetTool = {
             const matched = matcher ? matcher.test(line) : line.toLowerCase().includes(needle)
             if (matched) {
               hits.push({
-                path: toWorkspaceRelative(ctx.workspaceRoot, file),
+                path: toWorkspaceRelative(ctx.getWorkspaceRoot(), file),
                 line: i + 1,
                 text: line.trim().slice(0, 180),
               })

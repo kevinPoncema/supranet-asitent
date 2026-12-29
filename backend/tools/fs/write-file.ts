@@ -22,7 +22,7 @@ export const writeFileTool: BatnetTool = {
         reason: z.string().default('Escritura solicitada por el agente.'),
       }),
       callback: async ({ filePath, content, reason }, toolContext) => {
-        const { absPath, relPath } = await resolveSafePath(ctx.workspaceRoot, filePath, {
+        const { absPath, relPath } = await resolveSafePath(ctx.getWorkspaceRoot(), filePath, {
           allowMissing: true,
         })
 

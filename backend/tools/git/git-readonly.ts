@@ -29,7 +29,7 @@ export const gitStatusTool: BatnetTool = {
       description: 'Devuelve rama actual y archivos modificados/sin seguimiento en Git.',
       inputSchema: z.object({}),
       callback: async (_input, toolContext) => {
-        const output = await runGit(ctx.workspaceRoot, ['status', '--short', '--branch'], toolContext?.cancelSignal)
+        const output = await runGit(ctx.getWorkspaceRoot(), ['status', '--short', '--branch'], toolContext?.cancelSignal)
         return { ok: true, status: output }
       },
     }),
@@ -54,7 +54,7 @@ export const gitDiffTool: BatnetTool = {
         const args = ['diff']
         if (staged) args.push('--staged')
         if (filePath) args.push('--', filePath)
-        const diff = await runGit(ctx.workspaceRoot, args, toolContext?.cancelSignal)
+        const diff = await runGit(ctx.getWorkspaceRoot(), args, toolContext?.cancelSignal)
         return { ok: true, staged, diff: diff || '(sin cambios)' }
       },
     }),
@@ -76,7 +76,7 @@ export const gitLogTool: BatnetTool = {
       }),
       callback: async ({ limit }, toolContext) => {
         const log = await runGit(
-          ctx.workspaceRoot,
+          ctx.getWorkspaceRoot(),
           ['log', '-n', String(limit), '--oneline', '--decorate'],
           toolContext?.cancelSignal
         )
