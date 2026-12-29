@@ -408,6 +408,21 @@ export class MockWebSocketTransport implements BatnetTransport {
         )
         break
 
+      case 'billing.refresh':
+        this.emit(createEnvelope('billing.updated', this.sessionId, structuredClone(this.billing)))
+        break
+
+      case 'config.workspace.update':
+        this.emit(
+          createEnvelope('workspace.updated', this.sessionId, {
+            workspaceRoot: message.payload.workspaceRoot,
+            readAccess: 'unrestricted_except_secrets',
+            valid: true,
+            message: `Modo simulado: directorio de escritura fijado en ${message.payload.workspaceRoot}`,
+          })
+        )
+        break
+
       case 'ui.mode.change':
         this.emit(
           createEnvelope('log.append', this.sessionId, {
@@ -1022,12 +1037,16 @@ export class MockWebSocketTransport implements BatnetTransport {
         )
 
         // Actualizar facturación incrementalmente
+        const prevBalance = this.billing.balanceUsd ?? 0
+        const prevSpend = this.billing.monthlySpendUsd ?? 0
+        const prevSavings = this.billing.cacheSavingsUsd ?? 0
         this.billing = {
           ...this.billing,
-          balanceUsd: Number(Math.max(0, this.billing.balanceUsd - costUsd).toFixed(2)),
-          monthlySpendUsd: Number((this.billing.monthlySpendUsd + costUsd).toFixed(2)),
+          source: 'mock',
+          balanceUsd: Number(Math.max(0, prevBalance - costUsd).toFixed(2)),
+          monthlySpendUsd: Number((prevSpend + costUsd).toFixed(2)),
           cacheSavingsUsd: Number(
-            (this.billing.cacheSavingsUsd + (this.cacheStatus === 'HIT' ? 0.01 : 0)).toFixed(2)
+            (prevSavings + (this.cacheStatus === 'HIT' ? 0.01 : 0)).toFixed(2)
           ),
           dailyUsd: this.billing.dailyUsd.map((d, i, arr) =>
             i === arr.length - 1 ? { ...d, amount: Number((d.amount + costUsd * 10).toFixed(2)) } : d

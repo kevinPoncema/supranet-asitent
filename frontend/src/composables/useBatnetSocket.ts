@@ -39,6 +39,9 @@ const state = reactive({
   stateDescription: 'Rotación orbital lenta en azul acero. Paneles laterales atenuados al 65% de opacidad.',
   focusPanel: null as FocusPanel,
   targetNodeId: null as string | null,
+  workspaceRoot: '',
+  readAccess: 'unrestricted_except_secrets' as 'unrestricted_except_secrets' | 'workspace_only',
+  workspaceFeedback: null as { valid: boolean; message: string } | null,
   activeModelId: 'deepseek/deepseek-r1',
   fallbackModelId: 'anthropic/claude-3.7-sonnet',
   models: [] as ModelOption[],
@@ -47,10 +50,10 @@ const state = reactive({
     baseUrl: 'http://127.0.0.1:11434',
     models: [],
   } as OllamaStatus,
-  cacheStatus: 'HIT' as 'HIT' | 'MISS',
-  cacheHitRate: 94,
-  latencyMs: 118,
-  tokensPerSec: 142,
+  cacheStatus: 'MISS' as 'HIT' | 'MISS',
+  cacheHitRate: 0,
+  latencyMs: 0,
+  tokensPerSec: 0,
   telemetrySeries: [] as TelemetryPoint[],
   mcpNodes: [] as McpNodeStatus[],
   mcpValidation: null as { valid: boolean; message: string } | null,
@@ -59,11 +62,15 @@ const state = reactive({
   highlightedMailId: null as string | null,
   logs: [] as LogEntry[],
   billing: {
-    balanceUsd: 42.8,
-    monthlySpendUsd: 17.2,
-    monthlyLimitUsd: 100,
-    autoReloadUsd: 25,
-    cacheSavingsUsd: 3.15,
+    source: 'unavailable',
+    balanceUsd: null,
+    totalCreditsUsd: null,
+    totalUsageUsd: null,
+    monthlySpendUsd: null,
+    dailySpendUsd: null,
+    monthlyLimitUsd: null,
+    autoReloadUsd: null,
+    cacheSavingsUsd: null,
     breakdown: [],
     dailyUsd: [],
   } as BillingSnapshot,
@@ -99,6 +106,12 @@ function handleServerEvent(event: ServerWsEvent): void {
       state.stateDescription = event.payload.stateDescription
       state.focusPanel = event.payload.focusPanel
       state.targetNodeId = event.payload.targetNodeId
+      if (event.payload.workspaceRoot) {
+        state.workspaceRoot = event.payload.workspaceRoot
+      }
+      if (event.payload.readAccess) {
+        state.readAccess = event.payload.readAccess
+      }
       state.activeModelId = event.payload.activeModelId
       state.fallbackModelId = event.payload.fallbackModelId
       state.models = event.payload.models
@@ -233,6 +246,15 @@ function handleServerEvent(event: ServerWsEvent): void {
       state.ollama = event.payload.ollama
       state.activeModelId = event.payload.activeModelId
       state.fallbackModelId = event.payload.fallbackModelId
+      break
+
+    case 'workspace.updated':
+      state.workspaceRoot = event.payload.workspaceRoot
+      state.readAccess = event.payload.readAccess
+      state.workspaceFeedback = {
+        valid: event.payload.valid,
+        message: event.payload.message,
+      }
       break
 
     case 'telemetry.tick':
@@ -390,6 +412,15 @@ function refreshOllamaModels(): void {
   transport.send(createEnvelope('config.ollama.refresh', state.sessionId, {}))
 }
 
+function refreshBilling(): void {
+  transport.send(createEnvelope('billing.refresh', state.sessionId, {}))
+}
+
+function updateWorkspaceRoot(workspaceRoot: string): void {
+  state.workspaceFeedback = null
+  transport.send(createEnvelope('config.workspace.update', state.sessionId, { workspaceRoot }))
+}
+
 function notifyUiModeChange(mode: WsUiMode): void {
   state.activeRoute = mode
   transport.send(createEnvelope('ui.mode.change', state.sessionId, { mode }))
@@ -444,6 +475,8 @@ export function useBatnetSocket() {
     updateMcpConfig,
     selectModel,
     refreshOllamaModels,
+    refreshBilling,
+    updateWorkspaceRoot,
     notifyUiModeChange,
     setExperienceMode,
     toggleCacheStatus,
