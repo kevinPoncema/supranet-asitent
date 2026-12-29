@@ -17,6 +17,8 @@ Todos los mensajes bidireccionales usan un **envelope** JSON común:
 ```
 
 > `commandId` es opcional en eventos de sesión/telemetría y obligatorio en eventos asociados a una orden del operador.
+>
+> **Extensión retrocompatible (v1.0.x):** `ToolCategory` se amplió con `'edit_file' | 'run_command' | 'git' | 'system' | 'web' | 'memory'` y `PendingApproval` incluye los campos opcionales `risk?`, `argsSummary?`, `diffPreview?` y `commandPreview?` para soportar las herramientas locales del backend real (`server/`).
 
 ---
 
