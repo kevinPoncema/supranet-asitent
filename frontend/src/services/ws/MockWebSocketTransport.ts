@@ -392,6 +392,22 @@ export class MockWebSocketTransport implements BatnetTransport {
         this.handleModelSelect(message.payload.primaryModelId, message.payload.fallbackModelId)
         break
 
+      case 'config.ollama.refresh':
+        this.emit(
+          createEnvelope('models.updated', this.sessionId, {
+            models: structuredClone(DEFAULT_MODELS),
+            ollama: {
+              available: false,
+              baseUrl: 'http://127.0.0.1:11434',
+              models: [] as ModelOption[],
+              checkedAt: new Date().toISOString(),
+            },
+            activeModelId: this.activeModelId,
+            fallbackModelId: this.fallbackModelId,
+          })
+        )
+        break
+
       case 'ui.mode.change':
         this.emit(
           createEnvelope('log.append', this.sessionId, {

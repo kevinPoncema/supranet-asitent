@@ -7,7 +7,17 @@ defineProps<{
   insideAura?: boolean
 }>()
 
-const { state, healthyMcpCount, updateMcpConfig, selectModel } = useBatnetSocket()
+const { state, healthyMcpCount, updateMcpConfig, selectModel, refreshOllamaModels } = useBatnetSocket()
+
+const openRouterModels = computed(() =>
+  state.models.filter((m) => m.providerId !== 'ollama' && !m.isLocal)
+)
+
+const ollamaModels = computed(() =>
+  state.ollama.models.length > 0
+    ? state.ollama.models
+    : state.models.filter((m) => m.providerId === 'ollama' || m.isLocal)
+)
 
 const activeTab = ref<'mcp' | 'models' | 'billing'>('mcp')
 const mcpMode = ref<'simple' | 'json'>('simple')
@@ -353,48 +363,116 @@ const maxDailyAmount = computed(() => {
           <div>
             <h2 class="font-headline text-headline-md text-on-surface">Enrutamiento de Modelos IA</h2>
             <p class="font-body text-body-sm text-on-surface-variant">
-              Selecciona el motor principal de razonamiento vía WebSocket (`config.model.select`).
+              Proveedores Strands Agents: <strong>OpenRouter</strong> y <strong>Ollama</strong> local.
             </p>
           </div>
 
-          <div class="flex flex-col gap-gutter-sm">
-            <article
-              v-for="model in state.models"
-              :key="model.id"
-              class="bg-surface-container rounded-sm p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors"
-              :class="
-                state.activeModelId === model.id
-                  ? 'border-2 border-primary'
-                  : 'border border-outline-variant hover:border-steel-blue'
-              "
-              @click="selectModel(model.id)"
-            >
-              <div class="flex items-center justify-between gap-gutter-sm">
+          <!-- Proveedor 1: OpenRouter -->
+          <div class="flex flex-col gap-gutter-xs">
+            <span class="font-label text-label-sm text-on-surface-variant uppercase">OpenRouter // API</span>
+            <div class="flex flex-col gap-gutter-sm">
+              <article
+                v-for="model in openRouterModels"
+                :key="model.id"
+                class="bg-surface-container rounded-sm p-gutter-md flex flex-col gap-gutter-xs cursor-pointer transition-colors"
+                :class="
+                  state.activeModelId === model.id
+                    ? 'border-2 border-primary'
+                    : 'border border-outline-variant hover:border-steel-blue'
+                "
+                @click="selectModel(model.id)"
+              >
+                <div class="flex items-center justify-between gap-gutter-sm">
+                  <span
+                    class="font-label text-label-lg"
+                    :class="state.activeModelId === model.id ? 'text-primary' : 'text-on-surface'"
+                  >
+                    {{ model.name }}
+                  </span>
+                  <span
+                    class="font-label text-label-sm px-gutter-sm py-0.5 rounded-sm uppercase border"
+                    :class="
+                      state.activeModelId === model.id
+                        ? 'bg-primary text-on-primary border-primary'
+                        : model.role === 'RÁPIDO'
+                          ? 'text-secondary border-secondary'
+                          : 'text-on-surface-variant border-outline'
+                    "
+                  >
+                    {{ state.activeModelId === model.id ? 'ACTIVO' : model.role }}
+                  </span>
+                </div>
+                <p class="font-body text-body-sm text-on-surface-variant">{{ model.description }}</p>
+                <div class="flex items-center justify-between pt-gutter-xs border-t border-outline-variant font-label text-label-sm">
+                  <span class="text-tertiary tabular-nums">LATENCIA: {{ model.latencyMs }} ms</span>
+                  <span class="text-secondary tabular-nums">${{ model.pricePerMillionUsd.toFixed(2) }} / 1M tok</span>
+                </div>
+              </article>
+            </div>
+          </div>
+
+          <!-- Proveedor 2: Ollama (sección minimalista, solo lista modelos si está corriendo) -->
+          <div class="pt-gutter-sm border-t border-outline-variant flex flex-col gap-gutter-xs">
+            <div class="flex items-center justify-between">
+              <div class="flex items-center gap-gutter-xs">
                 <span
-                  class="font-label text-label-lg"
-                  :class="state.activeModelId === model.id ? 'text-primary' : 'text-on-surface'"
-                >
-                  {{ model.name }}
-                </span>
+                  class="w-2 h-2 rounded-full"
+                  :class="state.ollama.available ? 'bg-tertiary' : 'bg-outline'"
+                />
+                <span class="font-label text-label-sm text-on-surface uppercase">Ollama // Local</span>
                 <span
-                  class="font-label text-label-sm px-gutter-sm py-0.5 rounded-sm uppercase border"
-                  :class="
-                    state.activeModelId === model.id
-                      ? 'bg-primary text-on-primary border-primary'
-                      : model.role === 'RÁPIDO'
-                        ? 'text-secondary border-secondary'
-                        : 'text-on-surface-variant border-outline'
-                  "
+                  class="font-label text-label-sm uppercase"
+                  :class="state.ollama.available ? 'text-tertiary' : 'text-on-surface-variant'"
                 >
-                  {{ state.activeModelId === model.id ? 'ACTIVO' : model.role }}
+                  {{ state.ollama.available ? `${ollamaModels.length} modelos` : 'inactivo' }}
                 </span>
               </div>
-              <p class="font-body text-body-sm text-on-surface-variant">{{ model.description }}</p>
-              <div class="flex items-center justify-between pt-gutter-xs border-t border-outline-variant font-label text-label-sm">
-                <span class="text-tertiary tabular-nums">LATENCIA: {{ model.latencyMs }} ms</span>
-                <span class="text-secondary tabular-nums">${{ model.pricePerMillionUsd.toFixed(2) }} / 1M tok</span>
-              </div>
-            </article>
+
+              <button
+                type="button"
+                class="inline-flex items-center gap-1 px-gutter-xs py-0.5 rounded-sm border border-outline-variant text-on-surface-variant hover:text-primary hover:border-primary font-label text-label-sm uppercase cursor-pointer transition-colors"
+                title="Volver a detectar modelos locales en Ollama"
+                @click="refreshOllamaModels"
+              >
+                <span class="material-symbols-outlined text-label-lg" aria-hidden="true">refresh</span>
+                <span>Detectar</span>
+              </button>
+            </div>
+
+            <div v-if="state.ollama.available && ollamaModels.length > 0" class="flex flex-col gap-1">
+              <button
+                v-for="model in ollamaModels"
+                :key="model.id"
+                type="button"
+                class="w-full flex items-center justify-between bg-surface-container-lowest border rounded-sm px-gutter-sm py-gutter-xs cursor-pointer transition-colors text-left"
+                :class="
+                  state.activeModelId === model.id
+                    ? 'border-tertiary text-tertiary'
+                    : 'border-outline-variant text-on-surface hover:border-primary'
+                "
+                @click="selectModel(model.id)"
+              >
+                <div class="flex items-center gap-gutter-xs min-w-0">
+                  <span
+                    class="w-1.5 h-1.5 rounded-full shrink-0"
+                    :class="state.activeModelId === model.id ? 'bg-tertiary' : 'bg-primary'"
+                  />
+                  <span class="font-mono text-body-sm truncate">{{ model.name }}</span>
+                </div>
+                <div class="flex items-center gap-gutter-sm shrink-0 font-label text-label-sm tabular-nums">
+                  <span v-if="model.sizeLabel" class="text-on-surface-variant">{{ model.sizeLabel }}</span>
+                  <span class="text-tertiary">{{ state.activeModelId === model.id ? 'ACTIVO' : '$0.00' }}</span>
+                </div>
+              </button>
+            </div>
+
+            <p v-else class="font-mono text-label-sm text-on-surface-variant px-1 py-1">
+              {{
+                state.ollama.available
+                  ? 'Ollama está en línea pero sin modelos descargados (usa `ollama pull`).'
+                  : `Sin conexión con ${state.ollama.baseUrl}`
+              }}
+            </p>
           </div>
         </section>
 

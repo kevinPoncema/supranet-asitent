@@ -12,6 +12,7 @@ import {
   type McpNodeStatus,
   type McpServerConfig,
   type ModelOption,
+  type OllamaStatus,
   type PendingApproval,
   type ServerWsEvent,
   type TacticalRouteName,
@@ -41,6 +42,11 @@ const state = reactive({
   activeModelId: 'deepseek/deepseek-r1',
   fallbackModelId: 'anthropic/claude-3.7-sonnet',
   models: [] as ModelOption[],
+  ollama: {
+    available: false,
+    baseUrl: 'http://127.0.0.1:11434',
+    models: [],
+  } as OllamaStatus,
   cacheStatus: 'HIT' as 'HIT' | 'MISS',
   cacheHitRate: 94,
   latencyMs: 118,
@@ -96,6 +102,9 @@ function handleServerEvent(event: ServerWsEvent): void {
       state.activeModelId = event.payload.activeModelId
       state.fallbackModelId = event.payload.fallbackModelId
       state.models = event.payload.models
+      if (event.payload.ollama) {
+        state.ollama = event.payload.ollama
+      }
       state.cacheStatus = event.payload.cacheStatus
       state.cacheHitRate = event.payload.cacheHitRate
       state.latencyMs = event.payload.latencyMs
@@ -217,6 +226,13 @@ function handleServerEvent(event: ServerWsEvent): void {
       if (event.payload.validation?.valid) {
         state.pulseBoost = Date.now()
       }
+      break
+
+    case 'models.updated':
+      state.models = event.payload.models
+      state.ollama = event.payload.ollama
+      state.activeModelId = event.payload.activeModelId
+      state.fallbackModelId = event.payload.fallbackModelId
       break
 
     case 'telemetry.tick':
@@ -370,6 +386,10 @@ function selectModel(primaryModelId: string, fallbackModelId?: string): void {
   )
 }
 
+function refreshOllamaModels(): void {
+  transport.send(createEnvelope('config.ollama.refresh', state.sessionId, {}))
+}
+
 function notifyUiModeChange(mode: WsUiMode): void {
   state.activeRoute = mode
   transport.send(createEnvelope('ui.mode.change', state.sessionId, { mode }))
@@ -423,6 +443,7 @@ export function useBatnetSocket() {
     triggerDebugState,
     updateMcpConfig,
     selectModel,
+    refreshOllamaModels,
     notifyUiModeChange,
     setExperienceMode,
     toggleCacheStatus,
