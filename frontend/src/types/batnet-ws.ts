@@ -113,15 +113,28 @@ export interface TelemetryPoint {
   tokensPerSec: number
 }
 
+export type ModelProviderId = 'openrouter' | 'ollama'
+
 export interface ModelOption {
   id: string
   name: string
   provider: string
-  role: 'PRIMARIO' | 'RÁPIDO' | 'FALLBACK'
+  providerId?: ModelProviderId
+  isLocal?: boolean
+  sizeLabel?: string
+  role: 'PRIMARIO' | 'RÁPIDO' | 'FALLBACK' | 'LOCAL'
   description: string
   latencyMs: number
   pricePerMillionUsd: number
   contextWindow: string
+}
+
+export interface OllamaStatus {
+  available: boolean
+  baseUrl: string
+  models: ModelOption[]
+  checkedAt?: string
+  error?: string
 }
 
 export interface BillingBreakdownItem {
@@ -202,6 +215,7 @@ export interface AgentSnapshot {
   billing: BillingSnapshot
   pendingApproval: PendingApproval | null
   messages: ChatMessage[]
+  ollama?: OllamaStatus
 }
 
 // ============================================================
@@ -250,6 +264,7 @@ export type ClientWsMessage =
         fallbackModelId?: string
       }
     >
+  | WsEnvelope<'config.ollama.refresh', Record<string, never>>
   | WsEnvelope<'ui.mode.change', { mode: WsUiMode }>
   | WsEnvelope<
       'debug.trigger_state',
@@ -351,6 +366,15 @@ export type ServerWsEvent =
           valid: boolean
           message: string
         }
+      }
+    >
+  | WsEnvelope<
+      'models.updated',
+      {
+        models: ModelOption[]
+        ollama: OllamaStatus
+        activeModelId: string
+        fallbackModelId: string
       }
     >
   | WsEnvelope<
