@@ -20,17 +20,16 @@ export interface NeuralCoreSceneHandle {
 }
 
 const DEFAULT_SATELLITES = [
-  { id: 'fs-kernel', angle: 0, yOffset: 0.72, radius: 3.1 },
-  { id: 'comms-imap', angle: 1.05, yOffset: -0.58, radius: 3.25 },
-  { id: 'web-oracle', angle: 2.1, yOffset: 0.48, radius: 3.15 },
-  { id: 'git-vault', angle: 3.15, yOffset: -0.68, radius: 3.05 },
-  { id: 'sec-audit', angle: 4.2, yOffset: 0.56, radius: 3.25 },
-  { id: 'telemetry', angle: 5.25, yOffset: -0.45, radius: 3.1 },
+  { id: 'fs-kernel', angle: 0, yOffset: 0.7, radius: 3.1 },
+  { id: 'web-oracle', angle: (Math.PI * 2) / 5, yOffset: -0.5, radius: 3.15 },
+  { id: 'git-vault', angle: (Math.PI * 4) / 5, yOffset: 0.55, radius: 3.05 },
+  { id: 'sec-audit', angle: (Math.PI * 6) / 5, yOffset: -0.58, radius: 3.2 },
+  { id: 'telemetry', angle: (Math.PI * 8) / 5, yOffset: 0.42, radius: 3.1 },
 ]
 
 /**
- * Escena aislada Three.js del Núcleo Neuronal 3D con 6 satélites MCP
- * y animaciones reactivas para los 8 estados del agente BATNET.
+ * Escena aislada Three.js del Núcleo Neuronal 3D con 5 satélites MCP
+ * y animaciones reactivas para los estados operativos del agente BATNET.
  */
 export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHandle {
   const width = Math.max(240, container.clientWidth)
@@ -91,24 +90,6 @@ export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHan
   const alertRing = new THREE.Mesh(new THREE.RingGeometry(1.48, 1.62, 64), alertRingMat)
   alertRing.rotation.x = Math.PI / 2
   root.add(alertRing)
-
-  // Láminas forenses (solo visibles en read_mail)
-  const mailSheets: THREE.Mesh[] = []
-  for (let i = 0; i < 3; i += 1) {
-    const sheet = new THREE.Mesh(
-      new THREE.PlaneGeometry(0.9, 1.2),
-      new THREE.MeshBasicMaterial({
-        color: 0xffba48,
-        transparent: true,
-        opacity: 0,
-        side: THREE.DoubleSide,
-        wireframe: i === 2,
-      })
-    )
-    sheet.position.set(1.4 + i * 0.2, 0.05 * i, 0.5)
-    root.add(sheet)
-    mailSheets.push(sheet)
-  }
 
   // Nodos sinápticos en esfera de Fibonacci
   const coreNodesCount = 24
@@ -206,7 +187,7 @@ export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHan
         ? 0xba1a1a
         : currentState === 'reasoning'
           ? 0xe3f3ff
-          : currentState === 'write_file' || currentState === 'read_mail'
+          : currentState === 'write_file'
             ? 0xffba48
             : 0x8ccff6
     const wireMat = coreWire.material as THREE.LineBasicMaterial
@@ -227,19 +208,6 @@ export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHan
       orbitalRingMat.color.setHex(0x377ea2)
     }
 
-    // Láminas forenses para read_mail
-    mailSheets.forEach((sheet, idx) => {
-      const mat = sheet.material as THREE.MeshBasicMaterial
-      if (currentState === 'read_mail') {
-        mat.opacity = 0.25 + idx * 0.12
-        sheet.position.x = 1.65 + Math.sin(elapsed * 2 + idx) * 0.25
-        sheet.position.y = Math.sin(elapsed * 3.5 + idx) * 0.35
-        sheet.rotation.y = elapsed * 0.9 + idx * 0.4
-      } else {
-        mat.opacity = THREE.MathUtils.lerp(mat.opacity, 0, dt * 6)
-      }
-    })
-
     // Actualizar satélites MCP
     satellites.forEach((sat) => {
       const ang = sat.angle + elapsed * 0.22
@@ -254,11 +222,9 @@ export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHan
           ? 'web-oracle'
           : currentState === 'read_file' || currentState === 'write_file'
             ? 'fs-kernel'
-            : currentState === 'read_mail'
-              ? 'comms-imap'
-              : currentState === 'approval_required' || currentState === 'error_fallback'
-                ? 'sec-audit'
-                : null
+            : currentState === 'approval_required' || currentState === 'error_fallback'
+              ? 'sec-audit'
+              : null
 
       const isTarget = sat.id === (currentTargetId ?? fallbackNode)
 
@@ -295,7 +261,7 @@ export function mountNeuralCoreScene(container: HTMLElement): NeuralCoreSceneHan
         } else if (!isError) {
           pulseMat.opacity = 0.95
           blockMat.opacity = 0
-          const dir = currentState === 'read_file' || currentState === 'read_mail' ? 1 - t : t
+          const dir = currentState === 'read_file' ? 1 - t : t
           pulseMat.color.setHex(currentState === 'read_file' ? 0x8ccff6 : 0xffba48)
           sat.pulse.position.copy(sat.mesh.position).multiplyScalar(dir)
         } else {

@@ -122,21 +122,6 @@ const INITIAL_MCP_NODES: McpNodeStatus[] = [
     },
   },
   {
-    id: 'comms-imap',
-    label: 'comms-imap',
-    transport: 'sse',
-    status: 'ok',
-    latencyMs: 28,
-    description: 'Buzón IMAP en modo solo lectura segura',
-    config: {
-      transport: 'sse',
-      url: 'https://comms.batnet.local/sse',
-      readOnly: true,
-      timeoutMs: 5000,
-      enabled: true,
-    },
-  },
-  {
     id: 'web-oracle',
     label: 'web-oracle',
     transport: 'http',
@@ -423,6 +408,20 @@ export class MockWebSocketTransport implements BatnetTransport {
         )
         break
 
+      case 'chat.create':
+      case 'chat.select':
+      case 'chat.rename':
+      case 'chat.delete':
+      case 'chat.message.edit':
+        this.emit(
+          createEnvelope('log.append', this.sessionId, {
+            level: 'OK',
+            message: `Persistencia SQLite disponible solo en WS EN VIVO (${message.type})`,
+            timestamp: hhmmss(),
+          })
+        )
+        break
+
       case 'ui.mode.change':
         this.emit(
           createEnvelope('log.append', this.sessionId, {
@@ -472,7 +471,6 @@ export class MockWebSocketTransport implements BatnetTransport {
       logs: [
         { id: 'l-1', level: 'OK', message: 'Enlace MCP fs-kernel verificado', timestamp: '20:49:12' },
         { id: 'l-2', level: 'TOOL', message: 'telemetry.rs actualizado (+12/-3)', timestamp: '20:49:28' },
-        { id: 'l-3', level: 'MAIL', message: 'COMMS: 1 mensaje prioritario detectado', timestamp: '20:49:44' },
         { id: 'l-4', level: 'RAZONANDO', message: 'Caché de prompt activa (HIT 94%)', timestamp: '20:50:01' },
       ],
       billing: structuredClone(this.billing),

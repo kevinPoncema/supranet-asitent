@@ -68,7 +68,7 @@ function drawWingCanvas(
     ctx.fillText(`${data.mcpOkCount}/${data.mcpTotalCount} EN LÍNEA`, 28, 108)
 
     ctx.font = '400 18px "Space Mono", monospace'
-    const items = ['fs-kernel · stdio', 'comms-imap · sse', 'web-oracle · http', 'git-vault · stdio', 'sec-audit · prot']
+    const items = ['fs-kernel · stdio', 'web-oracle · http', 'git-vault · stdio', 'sec-audit · prot', 'telemetry · local']
     items.forEach((txt, i) => {
       ctx.fillStyle = i === 4 ? '#FFBA48' : '#94A3B8'
       ctx.fillText(`> ${txt}`, 28, 168 + i * 38)
