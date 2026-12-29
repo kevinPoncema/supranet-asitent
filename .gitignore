@@ -1,7 +1,10 @@
 node_modules/
 dist/
-server/data/
+backend/data/
 .env
-.env.local
+.env.*
+!.env.example
+backend/.env
+frontend/.env
 *.log
 .DS_Store

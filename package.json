@@ -9,13 +9,11 @@
   "scripts": {
     "dev": "node scripts/dev.mjs",
     "dev:backend": "npm --prefix backend run dev",
-    "dev:server": "npm --prefix server run dev",
     "dev:frontend": "npm --prefix frontend run dev",
     "build": "npm --prefix frontend run build",
-    "build:server": "npm --prefix server run build",
+    "build:backend": "npm --prefix backend run build",
     "typecheck": "npm --prefix frontend run typecheck",
-    "typecheck:server": "npm --prefix server run typecheck",
-    "start": "npm --prefix backend start",
-    "start:server": "npm --prefix server start"
+    "typecheck:backend": "npm --prefix backend run typecheck",
+    "start": "npm --prefix backend start"
   }
 }
