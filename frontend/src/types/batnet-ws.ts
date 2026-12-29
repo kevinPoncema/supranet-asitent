@@ -122,10 +122,11 @@ export interface ModelOption {
   providerId?: ModelProviderId
   isLocal?: boolean
   sizeLabel?: string
-  role: 'PRIMARIO' | 'RÁPIDO' | 'FALLBACK' | 'LOCAL'
+  role: 'PRIMARIO' | 'RÁPIDO' | 'FALLBACK' | 'LOCAL' | 'OPENROUTER'
   description: string
-  latencyMs: number
-  pricePerMillionUsd: number
+  latencyMs: number | null
+  pricePerMillionUsd: number | null
+  completionPricePerMillionUsd?: number | null
   contextWindow: string
 }
 
@@ -145,11 +146,17 @@ export interface BillingBreakdownItem {
 }
 
 export interface BillingSnapshot {
-  balanceUsd: number
-  monthlySpendUsd: number
-  monthlyLimitUsd: number
-  autoReloadUsd: number
-  cacheSavingsUsd: number
+  source?: 'openrouter' | 'mock' | 'unavailable'
+  balanceUsd: number | null
+  totalCreditsUsd?: number | null
+  totalUsageUsd?: number | null
+  monthlySpendUsd: number | null
+  dailySpendUsd?: number | null
+  monthlyLimitUsd: number | null
+  autoReloadUsd: number | null
+  cacheSavingsUsd: number | null
+  error?: string
+  updatedAt?: string
   breakdown: BillingBreakdownItem[]
   dailyUsd: Array<{ day: string; amount: number }>
 }
@@ -216,6 +223,8 @@ export interface AgentSnapshot {
   pendingApproval: PendingApproval | null
   messages: ChatMessage[]
   ollama?: OllamaStatus
+  workspaceRoot?: string
+  readAccess?: 'unrestricted_except_secrets' | 'workspace_only'
 }
 
 // ============================================================
@@ -265,6 +274,8 @@ export type ClientWsMessage =
       }
     >
   | WsEnvelope<'config.ollama.refresh', Record<string, never>>
+  | WsEnvelope<'billing.refresh', Record<string, never>>
+  | WsEnvelope<'config.workspace.update', { workspaceRoot: string }>
   | WsEnvelope<'ui.mode.change', { mode: WsUiMode }>
   | WsEnvelope<
       'debug.trigger_state',
@@ -375,6 +386,15 @@ export type ServerWsEvent =
         ollama: OllamaStatus
         activeModelId: string
         fallbackModelId: string
+      }
+    >
+  | WsEnvelope<
+      'workspace.updated',
+      {
+        workspaceRoot: string
+        readAccess: 'unrestricted_except_secrets' | 'workspace_only'
+        valid: boolean
+        message: string
       }
     >
   | WsEnvelope<
