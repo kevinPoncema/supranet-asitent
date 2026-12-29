@@ -1,12 +1,16 @@
+import fs from 'node:fs/promises'
 import http from 'node:http'
+import path from 'node:path'
 import { WebSocket, WebSocketServer } from 'ws'
 import { createEnvelope, type ClientWsMessage, type ServerWsEvent } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
+import type { SettingsStore } from '../config/settings-store.js'
 import type { ApprovalGate } from '../agent/approval-gate.js'
 import type { BatnetAgentRunner } from '../agent/runner.js'
 import type { McpClientManager } from '../mcp/client-manager.js'
 import type { ModelProviderService } from '../providers/model-factory.js'
 import { STATE_META, SessionStore } from '../state/session-store.js'
+import { expandHomePath } from '../tools/fs/path-guard.js'
 import type { ToolRegistryManager } from '../tools/registry.js'
 
 export interface BatnetWsServerHandle {
@@ -18,6 +22,7 @@ export interface BatnetWsServerHandle {
 
 export function createBatnetWsServer(deps: {
   env: AppEnv
+  settings: SettingsStore
   store: SessionStore
   runner: BatnetAgentRunner
   approvalGate: ApprovalGate
@@ -25,7 +30,7 @@ export function createBatnetWsServer(deps: {
   providers: ModelProviderService
   registry: ToolRegistryManager
 }): BatnetWsServerHandle {
-  const { env, store, runner, approvalGate, mcpManager, providers, registry } = deps
+  const { env, settings, store, runner, approvalGate, mcpManager, providers, registry } = deps
 
   const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname
@@ -49,6 +54,8 @@ export function createBatnetWsServer(deps: {
         node: process.version,
         openRouterConfigured: Boolean(env.OPENROUTER_API_KEY),
         ollamaAvailable: providers.getOllamaStatus().available,
+        workspaceRoot: store.workspaceRoot,
+        readAccess: store.readAccess,
         toolsCount: registry.listMetadata().length,
       })
       return
@@ -64,10 +71,24 @@ export function createBatnetWsServer(deps: {
       return
     }
 
+    if (req.method === 'GET' && pathname === '/api/workspace') {
+      sendJson(200, { workspaceRoot: store.workspaceRoot, readAccess: store.readAccess })
+      return
+    }
+
     if (req.method === 'GET' && pathname === '/api/models') {
-      const { ollama, models } = await providers.refreshOllama()
+      await Promise.all([providers.refreshOpenRouterModels(), providers.refreshOllama()])
+      const models = providers.getAllModels()
+      const ollama = providers.getOllamaStatus()
       store.setModels(models, ollama)
       sendJson(200, { models, ollama, activeModelId: store.activeModelId })
+      return
+    }
+
+    if (req.method === 'GET' && pathname === '/api/billing') {
+      const billing = await providers.fetchRealBilling()
+      store.setBillingSnapshot(billing)
+      sendJson(200, store.billing)
       return
     }
 
@@ -209,16 +230,23 @@ export function createBatnetWsServer(deps: {
           if (message.payload.fallbackModelId) {
             store.fallbackModelId = message.payload.fallbackModelId
           }
+          await settings.write({
+            workspaceRoot: store.workspaceRoot,
+            activeModelId: store.activeModelId,
+            fallbackModelId: store.fallbackModelId,
+          })
           const log = store.appendLog(
             'OK',
-            `Modelo primario actualizado a ${message.payload.primaryModelId}`
+            `Modelo activo cambiado a ${message.payload.primaryModelId}`
           )
           broadcast(createEnvelope('log.append', store.sessionId, log))
           break
         }
 
         case 'config.ollama.refresh': {
-          const { ollama, models } = await providers.refreshOllama()
+          await Promise.all([providers.refreshOpenRouterModels(), providers.refreshOllama()])
+          const ollama = providers.getOllamaStatus()
+          const models = providers.getAllModels()
           store.setModels(models, ollama)
           broadcast(
             createEnvelope('models.updated', store.sessionId, {
@@ -229,12 +257,69 @@ export function createBatnetWsServer(deps: {
             })
           )
           const log = store.appendLog(
-            ollama.available ? 'OK' : 'ERROR',
+            ollama.available ? 'OK' : 'RAZONANDO',
             ollama.available
-              ? `Ollama en línea: ${ollama.models.length} modelos detectados`
+              ? `Ollama en línea: ${ollama.models.length} modelos · OpenRouter: ${models.length - ollama.models.length}`
               : `Ollama no disponible en ${ollama.baseUrl}`
           )
           broadcast(createEnvelope('log.append', store.sessionId, log))
+          break
+        }
+
+        case 'billing.refresh': {
+          const realBilling = await providers.fetchRealBilling()
+          store.setBillingSnapshot(realBilling)
+          broadcast(createEnvelope('billing.updated', store.sessionId, store.billing))
+          const log = store.appendLog(
+            realBilling.source === 'openrouter' ? 'OK' : 'ERROR',
+            realBilling.source === 'openrouter'
+              ? 'Créditos y consumo sincronizados desde OpenRouter'
+              : realBilling.error || 'No se pudo consultar OpenRouter'
+          )
+          broadcast(createEnvelope('log.append', store.sessionId, log))
+          break
+        }
+
+        case 'config.workspace.update': {
+          const expanded = path.resolve(expandHomePath(message.payload.workspaceRoot))
+          try {
+            await fs.mkdir(expanded, { recursive: true })
+            const stat = await fs.stat(expanded)
+            if (!stat.isDirectory()) {
+              throw new Error('La ruta indicada no es un directorio.')
+            }
+            const real = await fs.realpath(expanded)
+            store.setWorkspaceRoot(real)
+            runner.refreshWorkspacePrompt()
+            await settings.write({
+              workspaceRoot: real,
+              activeModelId: store.activeModelId,
+              fallbackModelId: store.fallbackModelId,
+            })
+            broadcast(
+              createEnvelope('workspace.updated', store.sessionId, {
+                workspaceRoot: real,
+                readAccess: store.readAccess,
+                valid: true,
+                message: `Escritura autorizada en ${real}`,
+              })
+            )
+            const log = store.appendLog('OK', `Directorio de escritura actualizado: ${real}`)
+            broadcast(createEnvelope('log.append', store.sessionId, log))
+          } catch (err) {
+            const msg = err instanceof Error ? err.message : 'Directorio inválido.'
+            sendTo(
+              ws,
+              createEnvelope('workspace.updated', store.sessionId, {
+                workspaceRoot: store.workspaceRoot,
+                readAccess: store.readAccess,
+                valid: false,
+                message: msg,
+              })
+            )
+            const log = store.appendLog('ERROR', `No se pudo actualizar directorio: ${msg}`)
+            broadcast(createEnvelope('log.append', store.sessionId, log))
+          }
           break
         }
 

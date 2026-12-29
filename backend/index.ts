@@ -3,35 +3,61 @@ import { fileURLToPath } from 'node:url'
 import { ApprovalGate } from './agent/approval-gate.js'
 import { BatnetAgentRunner } from './agent/runner.js'
 import { loadEnv } from './config/env.js'
+import { SettingsStore } from './config/settings-store.js'
+import { createEnvelope } from './contracts/batnet-ws.js'
 import { McpClientManager } from './mcp/client-manager.js'
 import { ModelProviderService } from './providers/model-factory.js'
 import { SessionStore } from './state/session-store.js'
 import { ToolRegistryManager } from './tools/registry.js'
 import { createBatnetWsServer } from './transport/ws-server.js'
-import { createEnvelope } from './contracts/batnet-ws.js'
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 async function main() {
   const env = loadEnv()
+  const settings = new SettingsStore(env.DATA_DIR_ABS)
+  const saved = await settings.read()
+
   const store = new SessionStore(env)
+  if (saved.workspaceRoot) store.setWorkspaceRoot(saved.workspaceRoot)
+  if (saved.activeModelId) store.activeModelId = saved.activeModelId
+  if (saved.fallbackModelId) store.fallbackModelId = saved.fallbackModelId
+
   const approvalGate = new ApprovalGate(env.APPROVAL_TIMEOUT_MS)
   const registry = new ToolRegistryManager()
   const mcpManager = new McpClientManager(path.join(__dirname, 'mcp/mcp_servers.json'))
   const providers = new ModelProviderService(env)
 
-  // Detección inicial de Ollama local
-  const initialModels = await providers.refreshOllama()
-  store.setModels(initialModels.models, initialModels.ollama)
+  // Cargar datos REALES al arranque (OpenRouter /models + créditos + Ollama local)
+  const [orModelsResult, ollamaResult, billingResult, mcpStatus] = await Promise.all([
+    providers.refreshOpenRouterModels(),
+    providers.refreshOllama(),
+    providers.fetchRealBilling(),
+    mcpManager.loadFromDisk(),
+  ])
+
+  store.setModels(providers.getAllModels(), ollamaResult.ollama)
+  store.setBillingSnapshot(billingResult)
+  store.mcpNodes = mcpManager.getNodeStatuses()
+
   store.appendLog(
-    initialModels.ollama.available ? 'OK' : 'RAZONANDO',
-    initialModels.ollama.available
-      ? `Ollama detectado (${initialModels.ollama.models.length} modelos locales)`
+    orModelsResult.error ? 'ERROR' : 'OK',
+    orModelsResult.error
+      ? `OpenRouter /models: ${orModelsResult.error}`
+      : `OpenRouter catálogo cargado (${orModelsResult.models.length - ollamaResult.ollama.models.length} modelos)`
+  )
+  store.appendLog(
+    ollamaResult.ollama.available ? 'OK' : 'RAZONANDO',
+    ollamaResult.ollama.available
+      ? `Ollama detectado (${ollamaResult.ollama.models.length} modelos locales)`
       : `Ollama no detectado en ${env.OLLAMA_BASE_URL}`
   )
-
-  const mcpStatus = await mcpManager.loadFromDisk()
-  store.mcpNodes = mcpManager.getNodeStatuses()
+  store.appendLog(
+    billingResult.source === 'openrouter' ? 'OK' : 'ERROR',
+    billingResult.source === 'openrouter'
+      ? `Créditos reales sincronizados desde OpenRouter`
+      : billingResult.error || 'Sin datos de facturación OpenRouter'
+  )
   store.appendLog(mcpStatus.valid ? 'OK' : 'ERROR', mcpStatus.message)
 
   const runner = new BatnetAgentRunner({
@@ -45,6 +71,7 @@ async function main() {
 
   const wsServer = createBatnetWsServer({
     env,
+    settings,
     store,
     runner,
     approvalGate,
@@ -53,10 +80,10 @@ async function main() {
     registry,
   })
 
-  // Sondeo periódico de Ollama: si cambia el estado o la lista de modelos, avisar a la UI
+  // Sondeo periódico de Ollama
   let lastOllamaSig = JSON.stringify({
-    available: initialModels.ollama.available,
-    ids: initialModels.ollama.models.map((m) => m.id),
+    available: ollamaResult.ollama.available,
+    ids: ollamaResult.ollama.models.map((m) => m.id),
   })
   const ollamaPoll = setInterval(async () => {
     const next = await providers.refreshOllama()
@@ -85,14 +112,14 @@ async function main() {
   console.log(`[BATNET] Motor: @strands-agents/sdk`)
   console.log(`[BATNET] HTTP API: http://${env.WS_HOST}:${env.PORT}/api/health`)
   console.log(`[BATNET] WebSocket: ws://${env.WS_HOST}:${env.PORT}${env.WS_PATH}`)
-  console.log(`[BATNET] Sandbox: ${env.WORKSPACE_ROOT_ABS}`)
+  console.log(`[BATNET] Lectura: LIBRE (bloqueando secretos) · Escritura: ${store.workspaceRoot}`)
   console.log(
     `[BATNET] OpenRouter: ${env.OPENROUTER_API_KEY ? 'CONFIGURADO' : 'PENDIENTE (define OPENROUTER_API_KEY en backend/.env)'}`
   )
   console.log(
     `[BATNET] Ollama: ${
-      initialModels.ollama.available
-        ? `EN LÍNEA (${initialModels.ollama.models.length} modelos)`
+      ollamaResult.ollama.available
+        ? `EN LÍNEA (${ollamaResult.ollama.models.length} modelos)`
         : `OFFLINE (${env.OLLAMA_BASE_URL})`
     }`
   )

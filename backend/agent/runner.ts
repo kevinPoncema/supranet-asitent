@@ -20,12 +20,10 @@ export interface RunCommandOptions {
 
 /**
  * Orquestador principal de BATNET basado 100% en Strands Agents (TypeScript).
- *
- * - Mantiene una instancia persistente de `Agent` con `SlidingWindowConversationManager`.
- * - Cambia dinámicamente `agent.model` entre **OpenRouter** y **Ollama local**.
- * - Recarga en caliente herramientas MCP externas en `agent.toolRegistry` cuando
- *   `McpClientManager` notifica cambios editados desde la UI.
- * - Cancela ejecuciones mediante `agent.cancel()` + `AbortController`.
+ * - Instancia persistente de `Agent` con `SlidingWindowConversationManager`.
+ * - Cambio dinámico de modelo entre OpenRouter y Ollama local.
+ * - Lectura libre segura + escritura restringida al `workspaceRoot` dinámico.
+ * - Recarga en caliente de herramientas MCP externas en `agent.toolRegistry`.
  */
 export class BatnetAgentRunner {
   private readonly env: AppEnv
@@ -57,10 +55,16 @@ export class BatnetAgentRunner {
     this.providers = deps.providers
     this.approvalGate = deps.approvalGate
 
-    // Suscribirse a recargas dinámicas de MCP para actualizar `agent.toolRegistry` en caliente
     this.unsubMcp = this.mcpManager.onToolsChanged((nextTools) => {
       this.syncExternalMcpTools(nextTools)
     })
+  }
+
+  /** Actualiza el system prompt del agente persistente cuando cambia el directorio de escritura. */
+  refreshWorkspacePrompt(): void {
+    if (this.agent) {
+      this.agent.systemPrompt = buildBatnetSystemPrompt(this.store.workspaceRoot)
+    }
   }
 
   private buildToolContext(): ToolExecutionContext {
@@ -69,7 +73,7 @@ export class BatnetAgentRunner {
     }
 
     return {
-      workspaceRoot: this.env.WORKSPACE_ROOT_ABS,
+      getWorkspaceRoot: () => this.store.workspaceRoot,
       dataDir: this.env.DATA_DIR_ABS,
       commandTimeoutMs: this.env.COMMAND_TIMEOUT_MS,
       webSearchApiKey: this.env.WEB_SEARCH_API_KEY,
@@ -139,7 +143,7 @@ export class BatnetAgentRunner {
       this.agent = new Agent({
         name: 'BATNET',
         model,
-        systemPrompt: buildBatnetSystemPrompt(this.env.WORKSPACE_ROOT_ABS),
+        systemPrompt: buildBatnetSystemPrompt(this.store.workspaceRoot),
         tools: [...localTools, ...mcpTools],
         conversationManager: new SlidingWindowConversationManager({ windowSize: 40 }),
         sortTools: true,
@@ -148,12 +152,11 @@ export class BatnetAgentRunner {
       return this.agent
     }
 
-    // Actualiza dinámicamente el modelo sobre el mismo agente persistente
     this.agent.model = model
+    this.agent.systemPrompt = buildBatnetSystemPrompt(this.store.workspaceRoot)
     return this.agent
   }
 
-  /** Sincroniza herramientas de MCP externos en caliente dentro del `Agent` de Strands. */
   private syncExternalMcpTools(nextTools: Tool[]): void {
     if (!this.agent) return
     const nextNames = new Set(nextTools.map((t) => t.name))
@@ -203,7 +206,6 @@ export class BatnetAgentRunner {
       tools: [],
     })
 
-    // Verificar disponibilidad del proveedor elegido (OpenRouter o Ollama local)
     const availability = this.providers.canRunModel(targetModelId)
     if (!availability.ok) {
       const msg = availability.reason ?? 'El proveedor de modelo seleccionado no está disponible.'
@@ -321,7 +323,16 @@ export class BatnetAgentRunner {
           commandId
         )
       )
+
+      // Refrescar saldo/gasto real desde OpenRouter si se usó un modelo OpenRouter
+      if (!this.providers.isLocalModel(targetModelId)) {
+        const realBilling = await this.providers.fetchRealBilling()
+        this.store.setBillingSnapshot(realBilling)
+      } else {
+        this.store.setBillingSnapshot(this.store.billing)
+      }
       emit(createEnvelope('billing.updated', sessionId, this.store.billing, commandId))
+
       emit(
         createEnvelope(
           'telemetry.tick',

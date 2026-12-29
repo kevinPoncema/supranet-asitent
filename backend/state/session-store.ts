@@ -15,7 +15,6 @@ import type {
   TelemetryPoint,
 } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
-import { OPENROUTER_MODELS } from '../providers/openrouter.js'
 
 export function hhmmss(date = new Date()): string {
   return date.toTimeString().slice(0, 8)
@@ -27,7 +26,7 @@ export const STATE_META: Record<
 > = {
   idle: {
     label: 'REPOSO (IDLE)',
-    description: 'Núcleo en espera de órdenes del operador. Paneles laterales atenuados.',
+    description: 'Núcleo en espera de órdenes del operador.',
     focusPanel: null,
   },
   reasoning: {
@@ -42,12 +41,12 @@ export const STATE_META: Record<
   },
   read_file: {
     label: 'LECTURA I/O (READ_FILE)',
-    description: 'Leyendo archivos dentro del sandbox del workspace.',
+    description: 'Leyendo archivo local (lectura libre sin secretos).',
     focusPanel: 'files',
   },
   write_file: {
     label: 'ESCRITURA I/O (WRITE_FILE)',
-    description: 'Aplicando cambios o parches en archivos del workspace.',
+    description: 'Aplicando cambios dentro del directorio de trabajo.',
     focusPanel: 'files',
   },
   read_mail: {
@@ -62,24 +61,25 @@ export const STATE_META: Record<
   },
   error_fallback: {
     label: 'ERROR / FALLBACK',
-    description: 'Incidencia detectada; evaluando recuperación o modelo de respaldo.',
+    description: 'Incidencia detectada; revisa el log o cambia de modelo.',
     focusPanel: 'telemetry',
   },
 }
 
-const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Hoy']
-
 /**
  * Estado central en memoria de la sesión BATNET.
+ * Arranca completamente limpio: sin precios, créditos, correos ni métricas inventadas.
  */
 export class SessionStore {
   readonly sessionId: string
   visualState: AgentVisualState = 'idle'
   focusPanel: FocusPanel = null
   targetNodeId: string | null = null
+  workspaceRoot: string
+  readonly readAccess: 'unrestricted_except_secrets' = 'unrestricted_except_secrets'
   activeModelId: string
   fallbackModelId: string
-  models: ModelOption[] = [...OPENROUTER_MODELS]
+  models: ModelOption[] = []
   ollama: OllamaStatus
   cacheStatus: 'HIT' | 'MISS' = 'MISS'
   cacheHitRate = 0
@@ -97,10 +97,11 @@ export class SessionStore {
 
   private totalRequests = 0
   private totalCacheHits = 0
-  private modelCosts = new Map<string, { tokens: number; costUsd: number }>()
+  private modelUsage = new Map<string, { tokens: number; costUsd: number }>()
 
   constructor(env: AppEnv, sessionId = 'batnet-live-001') {
     this.sessionId = sessionId
+    this.workspaceRoot = env.WORKSPACE_ROOT_ABS
     this.activeModelId = env.OPENROUTER_DEFAULT_MODEL
     this.fallbackModelId = env.OPENROUTER_FALLBACK_MODEL
     this.ollama = {
@@ -110,21 +111,46 @@ export class SessionStore {
     }
 
     this.billing = {
-      balanceUsd: env.BILLING_INITIAL_BALANCE_USD,
-      monthlySpendUsd: 0,
-      monthlyLimitUsd: env.BILLING_MONTHLY_LIMIT_USD,
-      autoReloadUsd: env.BILLING_AUTO_RELOAD_USD,
-      cacheSavingsUsd: 0,
+      source: 'unavailable',
+      balanceUsd: null,
+      totalCreditsUsd: null,
+      totalUsageUsd: null,
+      monthlySpendUsd: null,
+      dailySpendUsd: null,
+      monthlyLimitUsd: null,
+      autoReloadUsd: null,
+      cacheSavingsUsd: null,
       breakdown: [],
-      dailyUsd: WEEKDAYS.map((day) => ({ day, amount: 0 })),
+      dailyUsd: [],
     }
 
-    this.appendLog('OK', 'Servidor BATNET (Strands Agents) inicializado')
+    this.appendLog('OK', 'Servidor BATNET iniciado (sin datos simulados)')
   }
 
   setModels(models: ModelOption[], ollama: OllamaStatus): void {
     this.models = models
     this.ollama = ollama
+  }
+
+  setWorkspaceRoot(nextRoot: string): void {
+    this.workspaceRoot = nextRoot
+  }
+
+  setBillingSnapshot(next: BillingSnapshot): void {
+    const breakdown = Array.from(this.modelUsage.entries()).map(([id, data]) => {
+      const m = this.models.find((opt) => opt.id === id)
+      return {
+        modelId: id,
+        label: m ? m.name : id,
+        tokensLabel:
+          data.tokens >= 1000 ? `${(data.tokens / 1000).toFixed(1)}K tokens` : `${data.tokens} tokens`,
+        costUsd: Number(data.costUsd.toFixed(6)),
+      }
+    })
+    this.billing = {
+      ...next,
+      breakdown: next.breakdown.length > 0 ? next.breakdown : breakdown,
+    }
   }
 
   setState(state: AgentVisualState, targetNodeId: string | null = null): void {
@@ -164,25 +190,10 @@ export class SessionStore {
     this.telemetrySeries = [...this.telemetrySeries.slice(-19), point]
   }
 
-  estimateCostUsd(modelId: string, promptTokens: number, completionTokens: number, cachedTokens: number): {
-    costUsd: number
-    savingsUsd: number
-  } {
-    if (modelId.startsWith('ollama/')) {
-      return { costUsd: 0, savingsUsd: 0 }
-    }
-    const model = this.models.find((m) => m.id === modelId)
-    const inputRate = (model?.pricePerMillionUsd ?? 0.55) / 1_000_000
-    const outputRate = inputRate * 2.2
-    const uncachedPrompt = Math.max(0, promptTokens - cachedTokens)
-    const costUsd = uncachedPrompt * inputRate + cachedTokens * inputRate * 0.1 + completionTokens * outputRate
-    const savingsUsd = cachedTokens * inputRate * 0.9
-    return {
-      costUsd: Number(costUsd.toFixed(6)),
-      savingsUsd: Number(savingsUsd.toFixed(6)),
-    }
-  }
-
+  /**
+   * Calcula costo de sesión únicamente si OpenRouter informó el precio real del modelo.
+   * Modelos locales de Ollama siempre cuestan $0.
+   */
   recordUsage(modelId: string, promptTokens: number, completionTokens: number, cachedTokens: number): {
     costUsd: number
   } {
@@ -195,42 +206,24 @@ export class SessionStore {
     }
     this.cacheHitRate = Math.round((this.totalCacheHits / Math.max(1, this.totalRequests)) * 100)
 
-    const { costUsd, savingsUsd } = this.estimateCostUsd(modelId, promptTokens, completionTokens, cachedTokens)
-    const prev = this.modelCosts.get(modelId) ?? { tokens: 0, costUsd: 0 }
-    this.modelCosts.set(modelId, {
+    let costUsd = 0
+    if (!modelId.startsWith('ollama/')) {
+      const model = this.models.find((m) => m.id === modelId)
+      if (model?.pricePerMillionUsd !== null && model?.pricePerMillionUsd !== undefined) {
+        const inputRate = model.pricePerMillionUsd / 1_000_000
+        const outputRate =
+          model.completionPricePerMillionUsd !== null && model.completionPricePerMillionUsd !== undefined
+            ? model.completionPricePerMillionUsd / 1_000_000
+            : inputRate
+        costUsd = Number((promptTokens * inputRate + completionTokens * outputRate).toFixed(6))
+      }
+    }
+
+    const prev = this.modelUsage.get(modelId) ?? { tokens: 0, costUsd: 0 }
+    this.modelUsage.set(modelId, {
       tokens: prev.tokens + promptTokens + completionTokens,
       costUsd: prev.costUsd + costUsd,
     })
-
-    const breakdown = Array.from(this.modelCosts.entries()).map(([id, data]) => {
-      const m = this.models.find((opt) => opt.id === id)
-      return {
-        modelId: id,
-        label: m ? m.name.replace(' // OpenRouter', '').replace(' // Fallback', '') : id,
-        tokensLabel:
-          data.tokens >= 1000
-            ? `${(data.tokens / 1000).toFixed(1)}K tokens`
-            : `${data.tokens} tokens`,
-        costUsd: Number(data.costUsd.toFixed(4)),
-      }
-    })
-
-    const monthlySpend = Number((this.billing.monthlySpendUsd + costUsd).toFixed(4))
-    const balance = Number(Math.max(0, this.billing.balanceUsd - costUsd).toFixed(4))
-    const savings = Number((this.billing.cacheSavingsUsd + savingsUsd).toFixed(4))
-
-    this.billing = {
-      ...this.billing,
-      balanceUsd: balance,
-      monthlySpendUsd: monthlySpend,
-      cacheSavingsUsd: savings,
-      breakdown,
-      dailyUsd: this.billing.dailyUsd.map((entry, idx, arr) =>
-        idx === arr.length - 1
-          ? { ...entry, amount: Number((entry.amount + costUsd).toFixed(4)) }
-          : entry
-      ),
-    }
 
     return { costUsd }
   }
@@ -248,6 +241,8 @@ export class SessionStore {
       stateDescription: meta.description,
       focusPanel: this.focusPanel,
       targetNodeId: this.targetNodeId,
+      workspaceRoot: this.workspaceRoot,
+      readAccess: this.readAccess,
       activeModelId: this.activeModelId,
       fallbackModelId: this.fallbackModelId,
       models: this.models,
