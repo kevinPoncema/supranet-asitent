@@ -1,0 +1,249 @@
+@import "tailwindcss";
+
+@theme {
+  /* Paleta oscura táctica extraída de Stitch (BATNET // NEURAL CORE) */
+  --color-background: #04070B;
+  --color-on-background: #DFE2E9;
+  --color-surface: #04070B;
+  --color-surface-dim: #030508;
+  --color-surface-bright: #1C2A3E;
+  --color-surface-container-lowest: #060A10;
+  --color-surface-container-low: #090F18;
+  --color-surface-container: #0E1622;
+  --color-surface-container-high: #141F2E;
+  --color-surface-container-highest: #1B293C;
+  --color-on-surface: #DFE2E9;
+  --color-on-surface-variant: #94A3B8;
+
+  --color-primary: #8CCFF6;
+  --color-on-primary: #00344A;
+  --color-primary-container: #126588;
+  --color-on-primary-container: #E3F3FF;
+
+  --color-secondary: #FFBA48;
+  --color-on-secondary: #442B00;
+  --color-secondary-container: #815600;
+  --color-on-secondary-container: #FFEEDB;
+
+  --color-tertiary: #34D399;
+  --color-on-tertiary: #022C22;
+
+  --color-error: #FFB4AB;
+  --color-on-error: #690005;
+  --color-error-container: #93000A;
+  --color-on-error-container: #FFDAD6;
+
+  --color-outline: #334155;
+  --color-outline-variant: #1E293B;
+
+  --color-steel-blue: #377EA2;
+  --color-on-steel-blue: #060606;
+  --color-cyan-pulse: #5498BD;
+  --color-on-cyan-pulse: #001019;
+  --color-amber-pulse: #E29E21;
+  --color-on-amber-pulse: #291800;
+  --color-alert-critical: #BA1A1A;
+  --color-on-alert-critical: #FFFFFF;
+
+  /* Radios */
+  --radius-none: 0px;
+  --radius-sm: 2px;
+  --radius-DEFAULT: 4px;
+  --radius-md: 6px;
+  --radius-lg: 8px;
+  --radius-full: 9999px;
+
+  /* Espaciado táctico */
+  --spacing-gutter-xs: 4px;
+  --spacing-gutter-sm: 8px;
+  --spacing-gutter-md: 12px;
+  --spacing-gutter-lg: 16px;
+  --spacing-gutter-xl: 24px;
+  --spacing-section: 32px;
+  --spacing-page-margin: 12px;
+
+  /* Tipografías */
+  --font-display: "Space Grotesk", sans-serif;
+  --font-headline: "Space Grotesk", sans-serif;
+  --font-title: "Space Grotesk", sans-serif;
+  --font-body: "Ubuntu", sans-serif;
+  --font-label: "Space Mono", monospace;
+  --font-mono: "Space Mono", monospace;
+
+  /* Escala tipográfica */
+  --text-display-lg: 36px;
+  --text-display-lg--line-height: 42px;
+  --text-display-lg--letter-spacing: -0.5px;
+  --text-display-lg--font-weight: 700;
+
+  --text-headline-lg: 22px;
+  --text-headline-lg--line-height: 28px;
+  --text-headline-lg--letter-spacing: 0.5px;
+  --text-headline-lg--font-weight: 700;
+
+  --text-headline-md: 16px;
+  --text-headline-md--line-height: 22px;
+  --text-headline-md--letter-spacing: 0.8px;
+  --text-headline-md--font-weight: 600;
+
+  --text-title-sm: 13px;
+  --text-title-sm--line-height: 18px;
+  --text-title-sm--letter-spacing: 1.2px;
+  --text-title-sm--font-weight: 600;
+
+  --text-body-md: 13px;
+  --text-body-md--line-height: 20px;
+
+  --text-body-sm: 12px;
+  --text-body-sm--line-height: 18px;
+  --text-body-sm--letter-spacing: 0.1px;
+
+  --text-label-lg: 12px;
+  --text-label-lg--line-height: 16px;
+  --text-label-lg--letter-spacing: 0.6px;
+  --text-label-lg--font-weight: 700;
+
+  --text-label-md: 12px;
+  --text-label-md--line-height: 16px;
+  --text-label-md--letter-spacing: 0.4px;
+
+  --text-label-sm: 11px;
+  --text-label-sm--line-height: 14px;
+  --text-label-sm--letter-spacing: 0.5px;
+
+  --text-mono-md: 13px;
+  --text-mono-md--line-height: 22px;
+
+  /* Transiciones */
+  --transition-duration-state-change: 120ms;
+  --transition-duration-panel-focus: 240ms;
+  --transition-duration-modal-enter: 200ms;
+
+  --ease-state-change: ease-out;
+  --ease-panel-focus: cubic-bezier(0.2, 0, 0, 1);
+  --ease-modal-enter: cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+:root {
+  color-scheme: dark;
+  background-color: #04070B;
+  color: #DFE2E9;
+}
+
+html,
+body,
+#app {
+  min-height: 100%;
+  margin: 0;
+  padding: 0;
+  background-color: #04070B;
+}
+
+.material-symbols-outlined {
+  display: inline-block;
+  width: 1em;
+  height: 1em;
+  line-height: 1 !important;
+  box-sizing: content-box;
+  overflow: hidden;
+  white-space: nowrap;
+  direction: ltr;
+  vertical-align: middle;
+  font-variation-settings: 'FILL' 0, 'wght' 400, 'GRAD' 0, 'opsz' 20;
+}
+
+/* Bordes biselados tácticos */
+.chamfer-panel {
+  clip-path: polygon(10px 0, 100% 0, 100% calc(100% - 10px), calc(100% - 10px) 100%, 0 100%, 0 10px);
+}
+
+.chamfer-sm {
+  clip-path: polygon(6px 0, 100% 0, 100% calc(100% - 6px), calc(100% - 6px) 100%, 0 100%, 0 6px);
+}
+
+/* Overlay sutil tipo CRT / táctico */
+.scanlines {
+  background: repeating-linear-gradient(
+    to bottom,
+    transparent 0px,
+    transparent 2px,
+    rgba(140, 207, 246, 0.025) 3px,
+    rgba(0, 0, 0, 0.055) 4px
+  );
+}
+
+/* Inclinación de consola en escritorio (Muro Táctico) */
+@media (min-width: 1024px) {
+  .console-tilt-left {
+    transform: perspective(1400px) rotateY(3.2deg);
+    transform-origin: right center;
+  }
+  .console-tilt-right {
+    transform: perspective(1400px) rotateY(-3.2deg);
+    transform-origin: left center;
+  }
+}
+
+/* Scrollbar discreta táctica */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: #060A10;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #1E293B;
+  border-radius: 2px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #377EA2;
+}
+
+/* Animaciones sutiles para Modo Estándar y HUD */
+@keyframes batnet-fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
+}
+
+@keyframes batnet-scan-bar {
+  0% {
+    transform: translateX(-100%);
+  }
+  100% {
+    transform: translateX(220%);
+  }
+}
+
+@keyframes batnet-pulse-ring {
+  0% {
+    box-shadow: 0 0 0 0 rgba(255, 186, 72, 0.45);
+  }
+  70% {
+    box-shadow: 0 0 0 10px rgba(255, 186, 72, 0);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(255, 186, 72, 0);
+  }
+}
+
+.animate-batnet-enter {
+  animation: batnet-fade-up 240ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+
+.animate-scan-bar {
+  animation: batnet-scan-bar 2.8s linear infinite;
+}
+
+.animate-voice-ring {
+  animation: batnet-pulse-ring 1.4s ease-out infinite;
+}
