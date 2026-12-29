@@ -1,9 +1,10 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useBatnetSocket } from './composables/useBatnetSocket'
 import { useVoiceCommands } from './composables/useVoiceCommands'
 import type { TacticalRouteName, UiExperienceMode } from './types/batnet-ws'
+import QuickConfigModal from './components/QuickConfigModal.vue'
 import SupercomputerScene from './components/SupercomputerScene.vue'
 import TopBar from './components/TopBar.vue'
 import VoiceHudPill from './components/VoiceHudPill.vue'
@@ -13,6 +14,7 @@ import UtilityChatView from './components/views/UtilityChatView.vue'
 
 const route = useRoute()
 const router = useRouter()
+const showQuickConfig = ref(false)
 
 const {
   state,
@@ -113,6 +115,7 @@ onUnmounted(() => {
     <TopBar
       @change-mode="handleChangeMode"
       @navigate="navigateTo"
+      @open-config="showQuickConfig = true"
     />
 
     <!-- MODO AURA: Súper computadora 3D completa con la UI real de Vue montada DENTRO de su pantalla -->
@@ -125,7 +128,7 @@ onUnmounted(() => {
         :cache-status="state.cacheStatus"
         :cache-hit-rate="state.cacheHitRate"
         :latency-ms="state.latencyMs"
-        :balance-usd="state.billing.balanceUsd"
+        :balance-usd="state.billing.balanceUsd ?? 0"
         :pulse-boost="state.pulseBoost"
       >
         <div class="w-full h-full flex flex-col bg-surface p-gutter-sm gap-gutter-sm overflow-hidden">
@@ -133,6 +136,7 @@ onUnmounted(() => {
             compact
             @change-mode="handleChangeMode"
             @navigate="navigateTo"
+            @open-config="showQuickConfig = true"
           />
           <CommandCenterView v-if="state.activeRoute === 'command_center'" inside-aura />
           <TacticalWallView v-else inside-aura @toggle-voice="toggleVoice" />
@@ -149,6 +153,9 @@ onUnmounted(() => {
     <!-- MODO 💤 UTILITARIO: Desmonta TODO el 3D (v-if) para ahorrar CPU/GPU -->
     <UtilityChatView v-else @toggle-voice="toggleVoice" />
   </div>
+
+  <!-- Modal rápido accesible desde cualquier modo: Editor JSON de MCP y Directorio de Trabajo -->
+  <QuickConfigModal :open="showQuickConfig" @close="showQuickConfig = false" />
 
   <!-- Indicador flotante de comandos de voz -->
   <VoiceHudPill />
