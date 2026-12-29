@@ -1,248 +1,204 @@
-import fs from 'node:fs/promises'
 import path from 'node:path'
-import { McpClient, type McpServerConfig as StrandsMcpServerConfig } from '@strands-agents/sdk'
-import { z } from 'zod'
+import { McpClient, type Tool } from '@strands-agents/sdk'
 import type { McpNodeStatus, McpServerConfig } from '../contracts/batnet-ws.js'
+import { McpConfigStore } from './config-store.js'
+import {
+  BUILTIN_MCP_NODES,
+  areMcpConfigsEqual,
+  toStrandsMcpConfig,
+  validateExternalMcpConfigs,
+} from './schema.js'
 
-const mcpServerConfigSchema = z.object({
-  transport: z.enum(['stdio', 'sse', 'http']).default('stdio'),
-  command: z.string().min(1).optional(),
-  args: z.array(z.string()).optional(),
-  url: z.string().url().optional(),
-  root: z.string().optional(),
-  timeoutMs: z.number().int().min(500).max(120000).optional(),
-  readOnly: z.boolean().optional(),
-  requireApproval: z.boolean().optional(),
-  enabled: z.boolean().optional(),
-})
+interface ManagedMcpEntry {
+  id: string
+  config: McpServerConfig
+  client: McpClient | null
+  status: McpNodeStatus
+  loadedTools: Tool[]
+}
 
-const mcpFileSchema = z.object({
-  mcpServers: z.record(z.string().min(1), mcpServerConfigSchema),
-})
+export type McpToolsChangeHandler = (tools: Tool[]) => void | Promise<void>
 
 /**
- * Nodos locales integrados dentro del propio servidor BATNET.
- * Siempre aparecen saludables en el grafo táctico del frontend junto a
- * cualquier servidor MCP externo configurado en `mcp_servers.json`.
+ * Servicio dinámico de ciclo de vida MCP apoyado en Strands `McpClient`.
+ * - Persiste cambios en `mcp_servers.json` mediante `McpConfigStore`.
+ * - Calcula diferencias y solo reconecta los servidores añadidos/modificados.
+ * - Expone `loadAllTools()` y notifica `onToolsChanged` para recarga en caliente en el agente.
  */
-const BUILTIN_NODES: McpNodeStatus[] = [
-  {
-    id: 'fs-kernel',
-    label: 'fs-kernel',
-    transport: 'stdio',
-    status: 'ok',
-    latencyMs: 4,
-    description: 'Herramientas locales de archivos con sandbox y aprobación de escritura',
-    config: { transport: 'stdio', root: './', timeoutMs: 5000, enabled: true },
-  },
-  {
-    id: 'git-vault',
-    label: 'git-vault',
-    transport: 'stdio',
-    status: 'ok',
-    latencyMs: 8,
-    description: 'Consultas Git de solo lectura (status, diff, log)',
-    config: { transport: 'stdio', timeoutMs: 10000, readOnly: true, enabled: true },
-  },
-  {
-    id: 'web-oracle',
-    label: 'web-oracle',
-    transport: 'http',
-    status: 'ok',
-    latencyMs: 16,
-    description: 'Consulta de URLs públicas (anti-SSRF) y búsqueda web opcional',
-    config: { transport: 'http', timeoutMs: 12000, enabled: true },
-  },
-  {
-    id: 'sec-audit',
-    label: 'sec-audit',
-    transport: 'stdio',
-    status: 'protected',
-    latencyMs: 3,
-    description: 'Control de shell, eliminación/movimiento y puerta de aprobación humana',
-    config: { transport: 'stdio', requireApproval: true, timeoutMs: 30000, enabled: true },
-  },
-  {
-    id: 'telemetry',
-    label: 'telemetry',
-    transport: 'stdio',
-    status: 'ok',
-    latencyMs: 2,
-    description: 'Métricas reales del equipo (CPU/RAM/disco) y memoria local JSON',
-    config: { transport: 'stdio', timeoutMs: 3000, enabled: true },
-  },
-]
-
 export class McpClientManager {
-  private readonly configPath: string
-  private externalConfigs: Record<string, McpServerConfig> = {}
-  private externalClients: McpClient[] = []
-  private externalStatuses: McpNodeStatus[] = []
+  private readonly configStore: McpConfigStore
+  private entries = new Map<string, ManagedMcpEntry>()
+  private onToolsChangedHandlers = new Set<McpToolsChangeHandler>()
 
   constructor(configPath = path.resolve(process.cwd(), 'mcp/mcp_servers.json')) {
-    this.configPath = configPath
+    this.configStore = new McpConfigStore(configPath)
+  }
+
+  onToolsChanged(handler: McpToolsChangeHandler): () => void {
+    this.onToolsChangedHandlers.add(handler)
+    return () => this.onToolsChangedHandlers.delete(handler)
   }
 
   getActiveClients(): McpClient[] {
-    return this.externalClients
+    const clients: McpClient[] = []
+    for (const entry of this.entries.values()) {
+      if (entry.client) clients.push(entry.client)
+    }
+    return clients
+  }
+
+  getLoadedTools(): Tool[] {
+    const tools: Tool[] = []
+    for (const entry of this.entries.values()) {
+      tools.push(...entry.loadedTools)
+    }
+    return tools
   }
 
   getExternalConfigs(): Record<string, McpServerConfig> {
-    return { ...this.externalConfigs }
+    const map: Record<string, McpServerConfig> = {}
+    for (const [id, entry] of this.entries.entries()) {
+      map[id] = entry.config
+    }
+    return map
   }
 
   getNodeStatuses(): McpNodeStatus[] {
-    return [...BUILTIN_NODES, ...this.externalStatuses]
+    const external = [...this.entries.values()].map((e) => e.status)
+    return [...BUILTIN_MCP_NODES, ...external]
   }
 
   async loadFromDisk(): Promise<{ valid: boolean; message: string }> {
-    try {
-      const raw = await fs.readFile(this.configPath, 'utf8')
-      const parsed = JSON.parse(raw)
-      const validated = mcpFileSchema.safeParse(parsed)
-      if (!validated.success) {
-        return {
-          valid: false,
-          message: `mcp_servers.json inválido: ${validated.error.issues[0]?.message ?? 'error de esquema'}`,
-        }
-      }
-      return this.applyConfigs(validated.data.mcpServers, false)
-    } catch (err) {
-      if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
-        this.externalConfigs = {}
-        this.externalStatuses = []
-        return { valid: true, message: 'Sin MCP externos configurados (usando herramientas locales).' }
-      }
-      return {
-        valid: false,
-        message: err instanceof Error ? err.message : 'Error al leer mcp_servers.json',
-      }
+    const readResult = await this.configStore.read()
+    if (!readResult.ok) {
+      return { valid: false, message: readResult.message }
     }
+    return this.applyConfigs(readResult.servers, false)
   }
 
   async applyConfigs(
-    servers: Record<string, McpServerConfig>,
+    rawServers: Record<string, McpServerConfig>,
     persist = true
   ): Promise<{ valid: boolean; message: string }> {
-    // Filtrar los nodos built-in si la UI reenvía todo el mapa
-    const builtinIds = new Set(BUILTIN_NODES.map((n) => n.id))
-    const externalOnly: Record<string, McpServerConfig> = {}
-
-    for (const [id, cfg] of Object.entries(servers)) {
-      if (builtinIds.has(id)) continue
-      const parsed = mcpServerConfigSchema.safeParse(cfg)
-      if (!parsed.success) {
-        return {
-          valid: false,
-          message: `Servidor MCP "${id}" inválido: ${parsed.error.issues[0]?.message ?? 'esquema inválido'}`,
-        }
-      }
-      if (parsed.data.transport === 'stdio' && parsed.data.enabled !== false && !parsed.data.command) {
-        return {
-          valid: false,
-          message: `Servidor MCP "${id}" (stdio) requiere el campo "command".`,
-        }
-      }
-      if (
-        (parsed.data.transport === 'sse' || parsed.data.transport === 'http') &&
-        parsed.data.enabled !== false &&
-        !parsed.data.url
-      ) {
-        return {
-          valid: false,
-          message: `Servidor MCP "${id}" (${parsed.data.transport}) requiere el campo "url".`,
-        }
-      }
-      externalOnly[id] = parsed.data
+    const validated = validateExternalMcpConfigs(rawServers)
+    if (!validated.ok) {
+      return { valid: false, message: validated.message }
     }
 
-    await this.disconnectAll()
-    this.externalConfigs = externalOnly
+    const nextConfigs = validated.servers
+    const nextIds = new Set(Object.keys(nextConfigs))
+
+    // 1. Desconectar servidores eliminados o cuya configuración cambió
+    const toDisconnect: ManagedMcpEntry[] = []
+    for (const [id, current] of this.entries.entries()) {
+      if (!nextIds.has(id) || !areMcpConfigsEqual(current.config, nextConfigs[id])) {
+        toDisconnect.push(current)
+        this.entries.delete(id)
+      }
+    }
+    await Promise.allSettled(toDisconnect.map((e) => e.client?.disconnect()))
+
+    // 2. Conectar solo servidores nuevos/modificados usando Strands `McpClient.loadServers`
+    const pendingToConnect: Array<[string, McpServerConfig]> = []
+    for (const [id, cfg] of Object.entries(nextConfigs)) {
+      if (this.entries.has(id)) continue // sin cambios
+      if (cfg.enabled === false) {
+        this.entries.set(id, {
+          id,
+          config: cfg,
+          client: null,
+          loadedTools: [],
+          status: {
+            id,
+            label: id,
+            transport: cfg.transport,
+            status: 'offline',
+            latencyMs: 0,
+            description: 'Servidor MCP externo deshabilitado',
+            config: cfg,
+          },
+        })
+      } else {
+        pendingToConnect.push([id, cfg])
+      }
+    }
+
+    if (pendingToConnect.length > 0) {
+      const strandsMap = Object.fromEntries(
+        pendingToConnect.map(([id, cfg]) => [id, toStrandsMcpConfig(cfg)])
+      )
+      const clients = await McpClient.loadServers(
+        strandsMap,
+        { continueOnError: true },
+        { prefixWithServerName: true }
+      )
+
+      for (let i = 0; i < pendingToConnect.length; i += 1) {
+        const [id, cfg] = pendingToConnect[i]
+        const client = clients[i] ?? null
+        let loadedTools: Tool[] = []
+        let status: McpNodeStatus['status'] = cfg.requireApproval ? 'protected' : 'ok'
+        let description = `Servidor MCP externo (${cfg.transport})`
+
+        if (client) {
+          const startedAt = Date.now()
+          try {
+            loadedTools = await client.loadTools()
+            const latency = Date.now() - startedAt
+            if (client.connectionState === 'failed') {
+              status = 'degraded'
+              description = 'Conexión MCP fallida (continueOnError activo).'
+            } else {
+              description = `MCP conectado (${loadedTools.length} tools · ${latency} ms)`
+            }
+          } catch (err) {
+            status = 'degraded'
+            description = err instanceof Error ? err.message : 'Error listando herramientas MCP.'
+          }
+        }
+
+        this.entries.set(id, {
+          id,
+          config: cfg,
+          client,
+          loadedTools,
+          status: {
+            id,
+            label: id,
+            transport: cfg.transport,
+            status,
+            latencyMs: 0,
+            description,
+            config: cfg,
+          },
+        })
+      }
+    }
 
     if (persist) {
-      await fs.mkdir(path.dirname(this.configPath), { recursive: true })
-      await fs.writeFile(
-        this.configPath,
-        JSON.stringify({ mcpServers: externalOnly }, null, 2),
-        'utf8'
-      )
+      await this.configStore.write(nextConfigs)
     }
 
-    const strandsMap: Record<string, StrandsMcpServerConfig> = {}
-    const statuses: McpNodeStatus[] = []
+    await this.notifyToolsChanged()
 
-    for (const [id, cfg] of Object.entries(externalOnly)) {
-      if (cfg.enabled === false) {
-        statuses.push({
-          id,
-          label: id,
-          transport: cfg.transport,
-          status: 'offline',
-          latencyMs: 0,
-          description: 'Servidor MCP externo deshabilitado en configuración',
-          config: cfg,
-        })
-        continue
-      }
-
-      strandsMap[id] = {
-        transport: cfg.transport === 'http' ? 'streamable-http' : cfg.transport,
-        ...(cfg.command ? { command: cfg.command } : {}),
-        ...(cfg.args ? { args: cfg.args } : {}),
-        ...(cfg.url ? { url: cfg.url } : {}),
-        startupTimeout: cfg.timeoutMs ?? 15000,
-        continueOnError: true,
-        autoReconnect: true,
-      }
-      statuses.push({
-        id,
-        label: id,
-        transport: cfg.transport,
-        status: cfg.requireApproval ? 'protected' : 'ok',
-        latencyMs: 0,
-        description: `Servidor MCP externo (${cfg.transport})`,
-        config: cfg,
-      })
-    }
-
-    if (Object.keys(strandsMap).length > 0) {
-      try {
-        this.externalClients = await McpClient.loadServers(
-          strandsMap,
-          { continueOnError: true },
-          { prefixWithServerName: true }
-        )
-        // Actualizar estado real según connectionState
-        this.externalClients.forEach((client, idx) => {
-          const entry = statuses.filter((s) => s.config.enabled !== false)[idx]
-          if (!entry) return
-          if (client.connectionState === 'failed') {
-            entry.status = 'degraded'
-            entry.description = 'No se pudo conectar al servidor MCP externo (continueOnError activo).'
-          }
-        })
-      } catch (err) {
-        this.externalStatuses = statuses.map((s) =>
-          s.config.enabled !== false ? { ...s, status: 'degraded' as const } : s
-        )
-        return {
-          valid: false,
-          message: err instanceof Error ? err.message : 'Error al inicializar clientes MCP externos.',
-        }
-      }
-    }
-
-    this.externalStatuses = statuses
-    const enabledCount = Object.values(externalOnly).filter((c) => c.enabled !== false).length
+    const enabledCount = [...this.entries.values()].filter((e) => e.config.enabled !== false).length
+    const externalToolsCount = this.getLoadedTools().length
     return {
       valid: true,
-      message: `MCP sincronizado (${BUILTIN_NODES.length} locales + ${enabledCount} externos activos).`,
+      message: `MCP sincronizado (${BUILTIN_MCP_NODES.length} locales + ${enabledCount} externos · ${externalToolsCount} tools MCP).`,
     }
   }
 
   async disconnectAll(): Promise<void> {
-    const clients = this.externalClients
-    this.externalClients = []
+    const clients = this.getActiveClients()
+    this.entries.clear()
     await Promise.allSettled(clients.map((c) => c.disconnect()))
+  }
+
+  private async notifyToolsChanged(): Promise<void> {
+    const tools = this.getLoadedTools()
+    for (const handler of this.onToolsChangedHandlers) {
+      await handler(tools)
+    }
   }
 }
