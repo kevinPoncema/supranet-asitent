@@ -20,6 +20,8 @@ const envSchema = z.object({
 
   WORKSPACE_ROOT: z.string().default('..'),
   DATA_DIR: z.string().default('./data'),
+  LOGS_DIR: z.string().default('./logs'),
+  DB_PATH: z.string().default('./data/batnet.sqlite'),
 
   APPROVAL_TIMEOUT_MS: z.coerce.number().int().min(5000).default(180000),
   COMMAND_TIMEOUT_MS: z.coerce.number().int().min(1000).default(30000),
@@ -35,6 +37,8 @@ const envSchema = z.object({
 export type AppEnv = z.infer<typeof envSchema> & {
   WORKSPACE_ROOT_ABS: string
   DATA_DIR_ABS: string
+  LOGS_DIR_ABS: string
+  DB_PATH_ABS: string
 }
 
 export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
@@ -51,5 +55,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
     OLLAMA_BASE_URL: parsed.data.OLLAMA_BASE_URL.replace(/\/+$/, ''),
     WORKSPACE_ROOT_ABS: path.resolve(process.cwd(), parsed.data.WORKSPACE_ROOT),
     DATA_DIR_ABS: path.resolve(process.cwd(), parsed.data.DATA_DIR),
+    LOGS_DIR_ABS: path.resolve(process.cwd(), parsed.data.LOGS_DIR),
+    DB_PATH_ABS: path.resolve(process.cwd(), parsed.data.DB_PATH),
   }
 }

@@ -183,6 +183,15 @@ export interface ChatToolChip {
   summary: string
 }
 
+export interface ChatSummary {
+  id: string
+  title: string
+  modelId?: string | null
+  messageCount: number
+  createdAt: string
+  updatedAt: string
+}
+
 export interface ChatMessage {
   id: string
   role: 'operator' | 'assistant'
@@ -222,6 +231,8 @@ export interface AgentSnapshot {
   billing: BillingSnapshot
   pendingApproval: PendingApproval | null
   messages: ChatMessage[]
+  chats?: ChatSummary[]
+  activeChatId?: string | null
   ollama?: OllamaStatus
   workspaceRoot?: string
   readAccess?: 'unrestricted_except_secrets' | 'workspace_only'
@@ -276,6 +287,11 @@ export type ClientWsMessage =
   | WsEnvelope<'config.ollama.refresh', Record<string, never>>
   | WsEnvelope<'billing.refresh', Record<string, never>>
   | WsEnvelope<'config.workspace.update', { workspaceRoot: string }>
+  | WsEnvelope<'chat.create', { title?: string; modelId?: string }>
+  | WsEnvelope<'chat.select', { chatId: string }>
+  | WsEnvelope<'chat.rename', { chatId: string; title: string }>
+  | WsEnvelope<'chat.delete', { chatId: string }>
+  | WsEnvelope<'chat.message.edit', { chatId: string; messageId: string; content: string }>
   | WsEnvelope<'ui.mode.change', { mode: WsUiMode }>
   | WsEnvelope<
       'debug.trigger_state',
@@ -397,6 +413,8 @@ export type ServerWsEvent =
         message: string
       }
     >
+  | WsEnvelope<'chats.updated', { chats: ChatSummary[]; activeChatId: string | null }>
+  | WsEnvelope<'chat.messages', { chatId: string; messages: ChatMessage[] }>
   | WsEnvelope<
       'telemetry.tick',
       {
