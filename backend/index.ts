@@ -3,10 +3,19 @@ import { fileURLToPath } from 'node:url'
 import { ApprovalGate } from './agent/approval-gate.js'
 import { BatnetAgentRunner } from './agent/runner.js'
 import { loadEnv } from './config/env.js'
-import { SettingsStore } from './config/settings-store.js'
 import { createEnvelope } from './contracts/batnet-ws.js'
+import { BatnetDatabase } from './db/database.js'
+import { ChatRepository } from './db/repositories/chat.repository.js'
+import { FileActivityRepository } from './db/repositories/file-activity.repository.js'
+import { MessageRepository } from './db/repositories/message.repository.js'
+import { SettingsRepository } from './db/repositories/settings.repository.js'
+import { ToolLogRepository } from './db/repositories/tool-log.repository.js'
 import { McpClientManager } from './mcp/client-manager.js'
+import { BatnetOrchestrator } from './orchestrator/batnet.orchestrator.js'
 import { ModelProviderService } from './providers/model-factory.js'
+import { ChatService } from './services/chat.service.js'
+import { ToolLoggerService } from './services/tool-logger.service.js'
+import { WorkspaceService } from './services/workspace.service.js'
 import { SessionStore } from './state/session-store.js'
 import { ToolRegistryManager } from './tools/registry.js'
 import { createBatnetWsServer } from './transport/ws-server.js'
@@ -15,20 +24,37 @@ const __dirname = path.dirname(fileURLToPath(import.meta.url))
 
 async function main() {
   const env = loadEnv()
-  const settings = new SettingsStore(env.DATA_DIR_ABS)
-  const saved = await settings.read()
+
+  // 1. Capa de persistencia SQLite (Repository Pattern)
+  const database = new BatnetDatabase(env.DB_PATH_ABS)
+  const chatRepo = new ChatRepository(database.db)
+  const messageRepo = new MessageRepository(database.db)
+  const toolLogRepo = new ToolLogRepository(database.db)
+  const fileRepo = new FileActivityRepository(database.db)
+  const settingsRepo = new SettingsRepository(database.db)
+
+  // 2. Capa de servicios (Service Pattern)
+  const chatService = new ChatService(chatRepo, messageRepo)
+  const toolLogger = new ToolLoggerService(toolLogRepo, env.LOGS_DIR_ABS)
+  const workspaceService = new WorkspaceService(settingsRepo, env.WORKSPACE_ROOT_ABS)
 
   const store = new SessionStore(env)
-  if (saved.workspaceRoot) store.setWorkspaceRoot(saved.workspaceRoot)
-  if (saved.activeModelId) store.activeModelId = saved.activeModelId
-  if (saved.fallbackModelId) store.fallbackModelId = saved.fallbackModelId
+  store.setWorkspaceRoot(workspaceService.getWorkspaceRoot())
+  store.activeModelId = workspaceService.getActiveModelId(env.OPENROUTER_DEFAULT_MODEL)
+  store.fallbackModelId = workspaceService.getFallbackModelId(env.OPENROUTER_FALLBACK_MODEL)
+
+  const initialChat = chatService.ensureActiveChat(store.activeModelId)
+  store.chats = chatService.listChats()
+  store.activeChatId = initialChat.id
+  store.messages = chatService.getActiveMessages()
+  store.files = fileRepo.listRecent(15)
 
   const approvalGate = new ApprovalGate(env.APPROVAL_TIMEOUT_MS)
   const registry = new ToolRegistryManager()
   const mcpManager = new McpClientManager(path.join(__dirname, 'mcp/mcp_servers.json'))
   const providers = new ModelProviderService(env)
 
-  // Cargar datos REALES al arranque (OpenRouter /models + créditos + Ollama local)
+  // Cargar datos REALES al arranque (OpenRouter /models + créditos + Ollama + MCPs)
   const [orModelsResult, ollamaResult, billingResult, mcpStatus] = await Promise.all([
     providers.refreshOpenRouterModels(),
     providers.refreshOllama(),
@@ -40,6 +66,8 @@ async function main() {
   store.setBillingSnapshot(billingResult)
   store.mcpNodes = mcpManager.getNodeStatuses()
 
+  store.appendLog('OK', `SQLite activo: ${env.DB_PATH_ABS}`)
+  store.appendLog('OK', `Logs de herramientas: ${env.LOGS_DIR_ABS}`)
   store.appendLog(
     orModelsResult.error ? 'ERROR' : 'OK',
     orModelsResult.error
@@ -55,7 +83,7 @@ async function main() {
   store.appendLog(
     billingResult.source === 'openrouter' ? 'OK' : 'ERROR',
     billingResult.source === 'openrouter'
-      ? `Créditos reales sincronizados desde OpenRouter`
+      ? 'Créditos reales sincronizados desde OpenRouter'
       : billingResult.error || 'Sin datos de facturación OpenRouter'
   )
   store.appendLog(mcpStatus.valid ? 'OK' : 'ERROR', mcpStatus.message)
@@ -67,18 +95,38 @@ async function main() {
     mcpManager,
     providers,
     approvalGate,
+    chatService,
   })
 
+  // 3. Transporte WebSocket + Patrón Orquestador
   const wsServer = createBatnetWsServer({
     env,
-    settings,
+    store,
+    providers,
+    chatService,
+    toolLogger,
+    registry,
+    async onShutdown() {
+      approvalGate.cancelAll('Servidor en cierre elegante.')
+      runner.dispose()
+      await mcpManager.disconnectAll()
+      database.close()
+    },
+  })
+
+  const orchestrator = new BatnetOrchestrator({
     store,
     runner,
     approvalGate,
     mcpManager,
     providers,
-    registry,
+    chatService,
+    toolLogger,
+    workspaceService,
+    fileRepo,
+    broadcast: wsServer.broadcast,
   })
+  wsServer.attachOrchestrator(orchestrator)
 
   // Sondeo periódico de Ollama
   let lastOllamaSig = JSON.stringify({
@@ -110,18 +158,13 @@ async function main() {
   })
 
   console.log(`[BATNET] Motor: @strands-agents/sdk`)
+  console.log(`[BATNET] SQLite: ${env.DB_PATH_ABS}`)
+  console.log(`[BATNET] Tool Logs: ${env.LOGS_DIR_ABS}`)
   console.log(`[BATNET] HTTP API: http://${env.WS_HOST}:${env.PORT}/api/health`)
   console.log(`[BATNET] WebSocket: ws://${env.WS_HOST}:${env.PORT}${env.WS_PATH}`)
-  console.log(`[BATNET] Lectura: LIBRE (bloqueando secretos) · Escritura: ${store.workspaceRoot}`)
+  console.log(`[BATNET] Lectura: LIBRE (sin secretos) · Escritura: ${store.workspaceRoot}`)
   console.log(
     `[BATNET] OpenRouter: ${env.OPENROUTER_API_KEY ? 'CONFIGURADO' : 'PENDIENTE (define OPENROUTER_API_KEY en backend/.env)'}`
-  )
-  console.log(
-    `[BATNET] Ollama: ${
-      ollamaResult.ollama.available
-        ? `EN LÍNEA (${ollamaResult.ollama.models.length} modelos)`
-        : `OFFLINE (${env.OLLAMA_BASE_URL})`
-    }`
   )
 
   let shuttingDown = false

@@ -3,6 +3,7 @@ import type {
   AgentVisualState,
   BillingSnapshot,
   ChatMessage,
+  ChatSummary,
   FileActivityItem,
   FocusPanel,
   LogEntry,
@@ -93,6 +94,8 @@ export class SessionStore {
   logs: LogEntry[] = []
   pendingApproval: PendingApproval | null = null
   messages: ChatMessage[] = []
+  chats: ChatSummary[] = []
+  activeChatId: string | null = null
   billing: BillingSnapshot
 
   private totalRequests = 0
@@ -260,6 +263,8 @@ export class SessionStore {
       billing: this.billing,
       pendingApproval: this.pendingApproval,
       messages: this.messages,
+      chats: this.chats,
+      activeChatId: this.activeChatId,
     }
   }
 }

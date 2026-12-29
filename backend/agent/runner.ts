@@ -1,8 +1,9 @@
-import { Agent, SlidingWindowConversationManager, type Tool } from '@strands-agents/sdk'
-import { createEnvelope, type ServerWsEvent } from '../contracts/batnet-ws.js'
+import { Agent, Message, SlidingWindowConversationManager, TextBlock, type Tool } from '@strands-agents/sdk'
+import { createEnvelope, type ChatMessage, type ChatToolChip, type ServerWsEvent } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
 import type { McpClientManager } from '../mcp/client-manager.js'
 import type { ModelProviderService } from '../providers/model-factory.js'
+import type { ChatService } from '../services/chat.service.js'
 import { STATE_META, SessionStore, hhmmss } from '../state/session-store.js'
 import type { ToolRegistryManager } from '../tools/registry.js'
 import type { ToolExecutionContext } from '../tools/types.js'
@@ -32,6 +33,7 @@ export class BatnetAgentRunner {
   private readonly mcpManager: McpClientManager
   private readonly providers: ModelProviderService
   private readonly approvalGate: ApprovalGate
+  private readonly chatService: ChatService
 
   private agent: Agent | null = null
   private externalToolNames = new Set<string>()
@@ -47,6 +49,7 @@ export class BatnetAgentRunner {
     mcpManager: McpClientManager
     providers: ModelProviderService
     approvalGate: ApprovalGate
+    chatService: ChatService
   }) {
     this.env = deps.env
     this.store = deps.store
@@ -54,6 +57,7 @@ export class BatnetAgentRunner {
     this.mcpManager = deps.mcpManager
     this.providers = deps.providers
     this.approvalGate = deps.approvalGate
+    this.chatService = deps.chatService
 
     this.unsubMcp = this.mcpManager.onToolsChanged((nextTools) => {
       this.syncExternalMcpTools(nextTools)
@@ -65,6 +69,18 @@ export class BatnetAgentRunner {
     if (this.agent) {
       this.agent.systemPrompt = buildBatnetSystemPrompt(this.store.workspaceRoot)
     }
+  }
+
+  /** Rehidrata el historial del agente Strands al cambiar, crear, eliminar o editar un chat. */
+  resetConversation(history: ChatMessage[]): void {
+    if (!this.agent) return
+    this.agent.messages = history.map(
+      (m) =>
+        new Message({
+          role: m.role === 'operator' ? 'user' : 'assistant',
+          content: [new TextBlock(m.content)],
+        })
+    )
   }
 
   private buildToolContext(): ToolExecutionContext {
@@ -198,13 +214,17 @@ export class BatnetAgentRunner {
     const messageId = `asst-${Date.now()}`
     const startedAt = Date.now()
 
-    this.store.appendMessage({
+    const opMsg: ChatMessage = {
       id: `op-${Date.now()}`,
       role: 'operator',
       content: prompt,
       timestamp: hhmmss(),
       tools: [],
-    })
+    }
+    this.store.appendMessage(opMsg)
+    const activeChatId =
+      this.chatService.getActiveChatId() ?? this.chatService.ensureActiveChat(targetModelId).id
+    this.chatService.recordMessage(activeChatId, opMsg)
 
     const availability = this.providers.canRunModel(targetModelId)
     if (!availability.ok) {
@@ -253,6 +273,7 @@ export class BatnetAgentRunner {
 
     const acc = createMappedStreamState()
     let assistantText = ''
+    const executedTools: ChatToolChip[] = []
 
     try {
       const agent = this.ensureAgent(targetModelId)
@@ -267,6 +288,23 @@ export class BatnetAgentRunner {
         for (const wsEvent of mapped) {
           if (wsEvent.type === 'assistant.delta') {
             assistantText += wsEvent.payload.chunk
+          }
+          if (wsEvent.type === 'tool.start') {
+            executedTools.push({
+              toolCallId: wsEvent.payload.toolCallId,
+              mcpServer: wsEvent.payload.mcpServer,
+              toolName: wsEvent.payload.toolName,
+              category: wsEvent.payload.category,
+              status: 'running',
+              summary: wsEvent.payload.argsSummary,
+            })
+          }
+          if (wsEvent.type === 'tool.end') {
+            const found = executedTools.find((t) => t.toolCallId === wsEvent.payload.toolCallId)
+            if (found) {
+              found.status = wsEvent.payload.status
+              found.summary = wsEvent.payload.resultSummary
+            }
           }
           if (wsEvent.type === 'state.changed') {
             this.store.setState(wsEvent.payload.state, wsEvent.payload.targetNodeId ?? null)
@@ -289,13 +327,13 @@ export class BatnetAgentRunner {
       this.store.recordTelemetry(point)
 
       if (assistantText) {
-        this.store.appendMessage({
+        const asstMsg: ChatMessage = {
           id: messageId,
           role: 'assistant',
           content: assistantText,
           timestamp: hhmmss(),
           streaming: false,
-          tools: [],
+          tools: executedTools,
           usage: {
             promptTokens: acc.promptTokens,
             completionTokens: acc.completionTokens,
@@ -303,7 +341,9 @@ export class BatnetAgentRunner {
             costUsd,
             latencyMs,
           },
-        })
+        }
+        this.store.appendMessage(asstMsg)
+        this.chatService.recordMessage(activeChatId, asstMsg)
       }
 
       emit(
