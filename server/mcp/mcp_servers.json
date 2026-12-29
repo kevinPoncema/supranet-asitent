@@ -1,0 +1,11 @@
+{
+  "mcpServers": {
+    "comms-imap": {
+      "transport": "sse",
+      "url": "https://comms.batnet.local/sse",
+      "readOnly": true,
+      "timeoutMs": 5000,
+      "enabled": false
+    }
+  }
+}
