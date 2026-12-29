@@ -1,8 +1,8 @@
-import { Agent } from '@strands-agents/sdk'
-import { OpenAIModel } from '@strands-agents/sdk/models/openai'
+import { Agent, SlidingWindowConversationManager, type Tool } from '@strands-agents/sdk'
 import { createEnvelope, type ServerWsEvent } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
 import type { McpClientManager } from '../mcp/client-manager.js'
+import type { ModelProviderService } from '../providers/model-factory.js'
 import { STATE_META, SessionStore, hhmmss } from '../state/session-store.js'
 import type { ToolRegistryManager } from '../tools/registry.js'
 import type { ToolExecutionContext } from '../tools/types.js'
@@ -19,51 +19,178 @@ export interface RunCommandOptions {
 }
 
 /**
- * Adaptador fino hacia Strands Agents (TypeScript) + OpenRouter.
- * Encapsula la creación del modelo OpenAI-compatible, registro de herramientas locales
- * y clientes MCP, streaming de eventos y cancelación vía `AbortController`.
+ * Orquestador principal de BATNET basado 100% en Strands Agents (TypeScript).
+ *
+ * - Mantiene una instancia persistente de `Agent` con `SlidingWindowConversationManager`.
+ * - Cambia dinámicamente `agent.model` entre **OpenRouter** y **Ollama local**.
+ * - Recarga en caliente herramientas MCP externas en `agent.toolRegistry` cuando
+ *   `McpClientManager` notifica cambios editados desde la UI.
+ * - Cancela ejecuciones mediante `agent.cancel()` + `AbortController`.
  */
 export class BatnetAgentRunner {
   private readonly env: AppEnv
   private readonly store: SessionStore
   private readonly registry: ToolRegistryManager
   private readonly mcpManager: McpClientManager
+  private readonly providers: ModelProviderService
   private readonly approvalGate: ApprovalGate
-  private activeControllers = new Map<string, AbortController>()
+
+  private agent: Agent | null = null
+  private externalToolNames = new Set<string>()
+  private activeEmitter: ((event: ServerWsEvent) => void) | null = null
+  private activeCommandId: string | null = null
+  private activeController: AbortController | null = null
+  private unsubMcp: (() => void) | null = null
 
   constructor(deps: {
     env: AppEnv
     store: SessionStore
     registry: ToolRegistryManager
     mcpManager: McpClientManager
+    providers: ModelProviderService
     approvalGate: ApprovalGate
   }) {
     this.env = deps.env
     this.store = deps.store
     this.registry = deps.registry
     this.mcpManager = deps.mcpManager
+    this.providers = deps.providers
     this.approvalGate = deps.approvalGate
+
+    // Suscribirse a recargas dinámicas de MCP para actualizar `agent.toolRegistry` en caliente
+    this.unsubMcp = this.mcpManager.onToolsChanged((nextTools) => {
+      this.syncExternalMcpTools(nextTools)
+    })
+  }
+
+  private buildToolContext(): ToolExecutionContext {
+    const emitCurrent = (event: ServerWsEvent) => {
+      this.activeEmitter?.(event)
+    }
+
+    return {
+      workspaceRoot: this.env.WORKSPACE_ROOT_ABS,
+      dataDir: this.env.DATA_DIR_ABS,
+      commandTimeoutMs: this.env.COMMAND_TIMEOUT_MS,
+      webSearchApiKey: this.env.WEB_SEARCH_API_KEY,
+      webSearchProvider: this.env.WEB_SEARCH_PROVIDER,
+      requestApproval: async (proposal, signal) => {
+        const sessionId = this.store.sessionId
+        const commandId = this.activeCommandId ?? undefined
+        const approvalId = `apr-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
+        const fullApproval = { approvalId, ...proposal }
+        this.store.pendingApproval = fullApproval
+        this.store.setState('approval_required', proposal.mcpServer)
+
+        const controllerSignal = this.activeController?.signal
+        const combinedSignal =
+          controllerSignal && signal
+            ? AbortSignal.any([controllerSignal, signal])
+            : signal ?? controllerSignal
+
+        return this.approvalGate.request(
+          fullApproval,
+          (apr) => {
+            emitCurrent(
+              createEnvelope(
+                'state.changed',
+                sessionId,
+                {
+                  state: 'approval_required',
+                  ...STATE_META.approval_required,
+                  targetNodeId: apr.mcpServer,
+                },
+                commandId
+              )
+            )
+            emitCurrent(createEnvelope('approval.required', sessionId, apr, commandId))
+            const log = this.store.appendLog(
+              'ERROR',
+              `Aprobación requerida: ${apr.mcpServer}.${apr.toolName} (${apr.targetPath})`
+            )
+            emitCurrent(createEnvelope('log.append', sessionId, log, commandId))
+          },
+          combinedSignal
+        )
+      },
+      emitFileActivity: (item) => {
+        const entry = this.store.recordFileActivity(item)
+        emitCurrent(
+          createEnvelope('file.activity', this.store.sessionId, entry, this.activeCommandId ?? undefined)
+        )
+      },
+      emitLog: (level, message) => {
+        const entry = this.store.appendLog(level, message)
+        emitCurrent(
+          createEnvelope('log.append', this.store.sessionId, entry, this.activeCommandId ?? undefined)
+        )
+      },
+    }
+  }
+
+  private ensureAgent(modelId: string): Agent {
+    const model = this.providers.resolveModel(modelId)
+
+    if (!this.agent) {
+      const localTools = this.registry.buildSdkTools(this.buildToolContext())
+      const mcpTools = this.mcpManager.getLoadedTools()
+      this.externalToolNames = new Set(mcpTools.map((t) => t.name))
+
+      this.agent = new Agent({
+        name: 'BATNET',
+        model,
+        systemPrompt: buildBatnetSystemPrompt(this.env.WORKSPACE_ROOT_ABS),
+        tools: [...localTools, ...mcpTools],
+        conversationManager: new SlidingWindowConversationManager({ windowSize: 40 }),
+        sortTools: true,
+        printer: false,
+      })
+      return this.agent
+    }
+
+    // Actualiza dinámicamente el modelo sobre el mismo agente persistente
+    this.agent.model = model
+    return this.agent
+  }
+
+  /** Sincroniza herramientas de MCP externos en caliente dentro del `Agent` de Strands. */
+  private syncExternalMcpTools(nextTools: Tool[]): void {
+    if (!this.agent) return
+    const nextNames = new Set(nextTools.map((t) => t.name))
+
+    for (const prevName of this.externalToolNames) {
+      if (!nextNames.has(prevName)) {
+        this.agent.toolRegistry.remove(prevName)
+      }
+    }
+    if (nextTools.length > 0) {
+      this.agent.toolRegistry.addOrReplace(nextTools)
+    }
+    this.externalToolNames = nextNames
   }
 
   cancel(commandId?: string): boolean {
-    if (commandId) {
-      const controller = this.activeControllers.get(commandId)
-      if (!controller) return false
-      controller.abort()
-      this.activeControllers.delete(commandId)
-      return true
+    if (commandId && this.activeCommandId && this.activeCommandId !== commandId) {
+      return false
     }
-    let abortedAny = false
-    for (const [id, controller] of this.activeControllers.entries()) {
-      controller.abort()
-      this.activeControllers.delete(id)
-      abortedAny = true
+    if (this.activeController) {
+      this.activeController.abort()
     }
-    return abortedAny
+    if (this.agent) {
+      this.agent.cancel()
+    }
+    return Boolean(this.activeController)
+  }
+
+  dispose(): void {
+    this.cancel()
+    this.unsubMcp?.()
+    this.unsubMcp = null
   }
 
   async run(options: RunCommandOptions): Promise<void> {
-    const { commandId, prompt, mode, modelId, emit } = options
+    const { commandId, prompt, modelId, emit } = options
+    const targetModelId = modelId || this.store.activeModelId
     const sessionId = this.store.sessionId
     const messageId = `asst-${Date.now()}`
     const startedAt = Date.now()
@@ -76,36 +203,26 @@ export class BatnetAgentRunner {
       tools: [],
     })
 
-    // Verificar clave de OpenRouter antes de invocar al modelo
-    if (!this.env.OPENROUTER_API_KEY) {
-      const msg =
-        'Falta OPENROUTER_API_KEY en server/.env. Configúrala para conectar el agente real con OpenRouter (DeepSeek / Claude).'
+    // Verificar disponibilidad del proveedor elegido (OpenRouter o Ollama local)
+    const availability = this.providers.canRunModel(targetModelId)
+    if (!availability.ok) {
+      const msg = availability.reason ?? 'El proveedor de modelo seleccionado no está disponible.'
       emit(
         createEnvelope(
           'error.occurred',
           sessionId,
-          { code: 'MISSING_API_KEY', message: msg, recoverable: false },
+          { code: 'PROVIDER_UNAVAILABLE', message: msg, recoverable: true },
           commandId
         )
       )
-      emit(
-        createEnvelope(
-          'log.append',
-          sessionId,
-          { level: 'ERROR', message: msg, timestamp: hhmmss() },
-          commandId
-        )
-      )
+      const log = this.store.appendLog('ERROR', msg)
+      emit(createEnvelope('log.append', sessionId, log, commandId))
       this.store.setState('error_fallback', null)
       emit(
         createEnvelope(
           'state.changed',
           sessionId,
-          {
-            state: 'error_fallback',
-            ...STATE_META.error_fallback,
-            targetNodeId: null,
-          },
+          { state: 'error_fallback', ...STATE_META.error_fallback, targetNodeId: null },
           commandId
         )
       )
@@ -113,58 +230,9 @@ export class BatnetAgentRunner {
     }
 
     const controller = new AbortController()
-    this.activeControllers.set(commandId, controller)
-
-    const toolCtx: ToolExecutionContext = {
-      workspaceRoot: this.env.WORKSPACE_ROOT_ABS,
-      dataDir: this.env.DATA_DIR_ABS,
-      commandTimeoutMs: this.env.COMMAND_TIMEOUT_MS,
-      webSearchApiKey: this.env.WEB_SEARCH_API_KEY,
-      webSearchProvider: this.env.WEB_SEARCH_PROVIDER,
-      requestApproval: async (proposal, signal) => {
-        const approvalId = `apr-${Date.now()}-${Math.random().toString(16).slice(2, 6)}`
-        const fullApproval = { approvalId, ...proposal }
-        this.store.pendingApproval = fullApproval
-        this.store.setState('approval_required', proposal.mcpServer)
-
-        const combinedSignal = signal
-          ? AbortSignal.any([controller.signal, signal])
-          : controller.signal
-
-        return this.approvalGate.request(
-          fullApproval,
-          (apr) => {
-            emit(
-              createEnvelope(
-                'state.changed',
-                sessionId,
-                {
-                  state: 'approval_required',
-                  ...STATE_META.approval_required,
-                  targetNodeId: apr.mcpServer,
-                },
-                commandId
-              )
-            )
-            emit(createEnvelope('approval.required', sessionId, apr, commandId))
-            const log = this.store.appendLog(
-              'ERROR',
-              `Aprobación requerida: ${apr.mcpServer}.${apr.toolName} (${apr.targetPath})`
-            )
-            emit(createEnvelope('log.append', sessionId, log, commandId))
-          },
-          combinedSignal
-        )
-      },
-      emitFileActivity: (item) => {
-        const entry = this.store.recordFileActivity(item)
-        emit(createEnvelope('file.activity', sessionId, entry, commandId))
-      },
-      emitLog: (level, message) => {
-        const entry = this.store.appendLog(level, message)
-        emit(createEnvelope('log.append', sessionId, entry, commandId))
-      },
-    }
+    this.activeEmitter = emit
+    this.activeCommandId = commandId
+    this.activeController = controller
 
     this.store.setState('reasoning', null)
     emit(
@@ -175,33 +243,17 @@ export class BatnetAgentRunner {
         commandId
       )
     )
-    const startLog = this.store.appendLog('RAZONANDO', `Orden recibida: "${prompt.slice(0, 60)}"`)
+    const startLog = this.store.appendLog(
+      'RAZONANDO',
+      `[${this.providers.isLocalModel(targetModelId) ? 'OLLAMA' : 'OPENROUTER'}] ${prompt.slice(0, 56)}`
+    )
     emit(createEnvelope('log.append', sessionId, startLog, commandId))
 
     const acc = createMappedStreamState()
     let assistantText = ''
 
     try {
-      const model = new OpenAIModel({
-        api: 'chat',
-        apiKey: this.env.OPENROUTER_API_KEY,
-        modelId: modelId || this.store.activeModelId,
-        clientConfig: {
-          baseURL: this.env.OPENROUTER_BASE_URL,
-          defaultHeaders: {
-            'HTTP-Referer': this.env.OPENROUTER_SITE_URL,
-            'X-Title': this.env.OPENROUTER_APP_NAME,
-          },
-        },
-      })
-
-      const agent = new Agent({
-        model,
-        systemPrompt: buildBatnetSystemPrompt(this.env.WORKSPACE_ROOT_ABS, mode),
-        tools: [...this.registry.buildSdkTools(toolCtx), ...this.mcpManager.getActiveClients()],
-        printer: false,
-      })
-
+      const agent = this.ensureAgent(targetModelId)
       const stream = agent.stream(prompt, { cancelSignal: controller.signal })
 
       for await (const rawEvent of stream) {
@@ -223,7 +275,7 @@ export class BatnetAgentRunner {
 
       const latencyMs = acc.lastLatencyMs || Date.now() - startedAt
       const { costUsd } = this.store.recordUsage(
-        modelId || this.store.activeModelId,
+        targetModelId,
         acc.promptTokens,
         acc.completionTokens,
         acc.cachedTokens
@@ -294,7 +346,7 @@ export class BatnetAgentRunner {
         )
       )
     } catch (err) {
-      const message = err instanceof Error ? err.message : 'Error inesperado ejecutando el agente.'
+      const message = err instanceof Error ? err.message : 'Error inesperado ejecutando el agente Strands.'
       this.store.setState('error_fallback', null)
       emit(
         createEnvelope(
@@ -321,7 +373,11 @@ export class BatnetAgentRunner {
         )
       )
     } finally {
-      this.activeControllers.delete(commandId)
+      if (this.activeCommandId === commandId) {
+        this.activeCommandId = null
+        this.activeController = null
+        this.activeEmitter = null
+      }
     }
   }
 }

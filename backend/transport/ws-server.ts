@@ -5,6 +5,7 @@ import type { AppEnv } from '../config/env.js'
 import type { ApprovalGate } from '../agent/approval-gate.js'
 import type { BatnetAgentRunner } from '../agent/runner.js'
 import type { McpClientManager } from '../mcp/client-manager.js'
+import type { ModelProviderService } from '../providers/model-factory.js'
 import { STATE_META, SessionStore } from '../state/session-store.js'
 import type { ToolRegistryManager } from '../tools/registry.js'
 
@@ -21,11 +22,12 @@ export function createBatnetWsServer(deps: {
   runner: BatnetAgentRunner
   approvalGate: ApprovalGate
   mcpManager: McpClientManager
+  providers: ModelProviderService
   registry: ToolRegistryManager
 }): BatnetWsServerHandle {
-  const { env, store, runner, approvalGate, mcpManager, registry } = deps
+  const { env, store, runner, approvalGate, mcpManager, providers, registry } = deps
 
-  const server = http.createServer((req, res) => {
+  const server = http.createServer(async (req, res) => {
     const pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname
 
     const sendJson = (code: number, body: unknown) => {
@@ -42,21 +44,30 @@ export function createBatnetWsServer(deps: {
       sendJson(200, {
         message: 'Hola Mundo',
         service: 'BATNET // NEURAL CORE',
+        engine: '@strands-agents/sdk',
         wsPath: env.WS_PATH,
         node: process.version,
         openRouterConfigured: Boolean(env.OPENROUTER_API_KEY),
+        ollamaAvailable: providers.getOllamaStatus().available,
         toolsCount: registry.listMetadata().length,
       })
       return
     }
 
     if (req.method === 'GET' && pathname === '/api/health') {
-      sendJson(200, { status: 'ok', mode: 'live' })
+      sendJson(200, { status: 'ok', mode: 'live', engine: 'strands' })
       return
     }
 
     if (req.method === 'GET' && pathname === '/api/tools') {
       sendJson(200, { tools: registry.listMetadata() })
+      return
+    }
+
+    if (req.method === 'GET' && pathname === '/api/models') {
+      const { ollama, models } = await providers.refreshOllama()
+      store.setModels(models, ollama)
+      sendJson(200, { models, ollama, activeModelId: store.activeModelId })
       return
     }
 
@@ -206,6 +217,27 @@ export function createBatnetWsServer(deps: {
           break
         }
 
+        case 'config.ollama.refresh': {
+          const { ollama, models } = await providers.refreshOllama()
+          store.setModels(models, ollama)
+          broadcast(
+            createEnvelope('models.updated', store.sessionId, {
+              models,
+              ollama,
+              activeModelId: store.activeModelId,
+              fallbackModelId: store.fallbackModelId,
+            })
+          )
+          const log = store.appendLog(
+            ollama.available ? 'OK' : 'ERROR',
+            ollama.available
+              ? `Ollama en línea: ${ollama.models.length} modelos detectados`
+              : `Ollama no disponible en ${ollama.baseUrl}`
+          )
+          broadcast(createEnvelope('log.append', store.sessionId, log))
+          break
+        }
+
         case 'ui.mode.change': {
           const log = store.appendLog('OK', `Modo UI reportado: ${message.payload.mode}`)
           broadcast(createEnvelope('log.append', store.sessionId, log))
@@ -233,7 +265,7 @@ export function createBatnetWsServer(deps: {
     broadcast,
     async close() {
       approvalGate.cancelAll('Servidor en cierre elegante.')
-      runner.cancel()
+      runner.dispose()
       await mcpManager.disconnectAll()
       await new Promise<void>((resolve) => {
         wss.close(() => {

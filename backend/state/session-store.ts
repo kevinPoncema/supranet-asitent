@@ -10,10 +10,12 @@ import type {
   MailItem,
   McpNodeStatus,
   ModelOption,
+  OllamaStatus,
   PendingApproval,
   TelemetryPoint,
 } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
+import { OPENROUTER_MODELS } from '../providers/openrouter.js'
 
 export function hhmmss(date = new Date()): string {
   return date.toTimeString().slice(0, 8)
@@ -30,7 +32,7 @@ export const STATE_META: Record<
   },
   reasoning: {
     label: 'RAZONAMIENTO (REASONING)',
-    description: 'Inferencia activa en OpenRouter con streaming en tiempo real.',
+    description: 'Inferencia activa con streaming en tiempo real (Strands Agents).',
     focusPanel: 'telemetry',
   },
   tool_call: {
@@ -69,8 +71,6 @@ const WEEKDAYS = ['Lun', 'Mar', 'Mié', 'Jue', 'Vie', 'Sáb', 'Hoy']
 
 /**
  * Estado central en memoria de la sesión BATNET.
- * Alimenta `snapshot.state` cuando un cliente WebSocket se conecta y registra
- * logs, actividad de archivos, uso de tokens y facturación real estimada.
  */
 export class SessionStore {
   readonly sessionId: string
@@ -79,7 +79,8 @@ export class SessionStore {
   targetNodeId: string | null = null
   activeModelId: string
   fallbackModelId: string
-  models: ModelOption[]
+  models: ModelOption[] = [...OPENROUTER_MODELS]
+  ollama: OllamaStatus
   cacheStatus: 'HIT' | 'MISS' = 'MISS'
   cacheHitRate = 0
   latencyMs = 0
@@ -102,39 +103,11 @@ export class SessionStore {
     this.sessionId = sessionId
     this.activeModelId = env.OPENROUTER_DEFAULT_MODEL
     this.fallbackModelId = env.OPENROUTER_FALLBACK_MODEL
-
-    this.models = [
-      {
-        id: 'deepseek/deepseek-r1',
-        name: 'DeepSeek-R1 // OpenRouter',
-        provider: 'OpenRouter',
-        role: 'PRIMARIO',
-        description: 'Razonamiento profundo · Contexto 128K · Compatible con tools',
-        latencyMs: 118,
-        pricePerMillionUsd: 0.55,
-        contextWindow: '128K',
-      },
-      {
-        id: 'deepseek/deepseek-chat',
-        name: 'DeepSeek-V3 // OpenRouter',
-        provider: 'OpenRouter',
-        role: 'RÁPIDO',
-        description: 'Ejecución rápida de herramientas y Modo 💤 Utilitario',
-        latencyMs: 74,
-        pricePerMillionUsd: 0.27,
-        contextWindow: '128K',
-      },
-      {
-        id: 'anthropic/claude-3.7-sonnet',
-        name: 'Claude 3.7 Sonnet // Fallback',
-        provider: 'OpenRouter',
-        role: 'FALLBACK',
-        description: 'Respaldo automático ante errores o timeouts del proveedor primario',
-        latencyMs: 146,
-        pricePerMillionUsd: 3.0,
-        contextWindow: '200K',
-      },
-    ]
+    this.ollama = {
+      available: false,
+      baseUrl: env.OLLAMA_BASE_URL,
+      models: [],
+    }
 
     this.billing = {
       balanceUsd: env.BILLING_INITIAL_BALANCE_USD,
@@ -146,7 +119,12 @@ export class SessionStore {
       dailyUsd: WEEKDAYS.map((day) => ({ day, amount: 0 })),
     }
 
-    this.appendLog('OK', 'Servidor BATNET en vivo inicializado')
+    this.appendLog('OK', 'Servidor BATNET (Strands Agents) inicializado')
+  }
+
+  setModels(models: ModelOption[], ollama: OllamaStatus): void {
+    this.models = models
+    this.ollama = ollama
   }
 
   setState(state: AgentVisualState, targetNodeId: string | null = null): void {
@@ -190,6 +168,9 @@ export class SessionStore {
     costUsd: number
     savingsUsd: number
   } {
+    if (modelId.startsWith('ollama/')) {
+      return { costUsd: 0, savingsUsd: 0 }
+    }
     const model = this.models.find((m) => m.id === modelId)
     const inputRate = (model?.pricePerMillionUsd ?? 0.55) / 1_000_000
     const outputRate = inputRate * 2.2
@@ -270,6 +251,7 @@ export class SessionStore {
       activeModelId: this.activeModelId,
       fallbackModelId: this.fallbackModelId,
       models: this.models,
+      ollama: this.ollama,
       cacheStatus: this.cacheStatus,
       cacheHitRate: this.cacheHitRate,
       latencyMs: this.latencyMs,
