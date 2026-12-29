@@ -14,6 +14,10 @@ const envSchema = z.object({
   OPENROUTER_SITE_URL: z.string().default('http://localhost:5173'),
   OPENROUTER_APP_NAME: z.string().default('BATNET-Neural-Core'),
 
+  OLLAMA_BASE_URL: z.string().url().default('http://127.0.0.1:11434'),
+  OLLAMA_TIMEOUT_MS: z.coerce.number().int().min(300).max(15000).default(1500),
+  OLLAMA_POLL_INTERVAL_MS: z.coerce.number().int().min(2000).default(15000),
+
   WORKSPACE_ROOT: z.string().default('..'),
   DATA_DIR: z.string().default('./data'),
 
@@ -44,6 +48,7 @@ export function loadEnv(source: NodeJS.ProcessEnv = process.env): AppEnv {
 
   return {
     ...parsed.data,
+    OLLAMA_BASE_URL: parsed.data.OLLAMA_BASE_URL.replace(/\/+$/, ''),
     WORKSPACE_ROOT_ABS: path.resolve(process.cwd(), parsed.data.WORKSPACE_ROOT),
     DATA_DIR_ABS: path.resolve(process.cwd(), parsed.data.DATA_DIR),
   }
