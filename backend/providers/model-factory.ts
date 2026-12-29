@@ -1,15 +1,22 @@
 import type { Model, BaseModelConfig } from '@strands-agents/sdk'
-import type { ModelOption, OllamaStatus } from '../contracts/batnet-ws.js'
+import type { BillingSnapshot, ModelOption, OllamaStatus } from '../contracts/batnet-ws.js'
 import type { AppEnv } from '../config/env.js'
 import { createOllamaModel, isOllamaModelId, probeOllama } from './ollama.js'
-import { OPENROUTER_MODELS, createOpenRouterModel } from './openrouter.js'
+import {
+  createOpenRouterModel,
+  fetchOpenRouterBilling,
+  fetchOpenRouterModels,
+} from './openrouter.js'
 
 /**
  * Servicio unificado de proveedores para el agente Strands.
- * Combina OpenRouter (API) y Ollama (local, autodetectado si está corriendo).
+ * Consulta únicamente datos reales desde OpenRouter (modelos, precios, créditos)
+ * y Ollama local (autodetección si está corriendo).
  */
 export class ModelProviderService {
   private readonly env: AppEnv
+  private openRouterModels: ModelOption[] = []
+  private openRouterError: string | undefined
   private ollamaStatus: OllamaStatus
 
   constructor(env: AppEnv) {
@@ -25,8 +32,12 @@ export class ModelProviderService {
     return this.ollamaStatus
   }
 
+  getOpenRouterError(): string | undefined {
+    return this.openRouterError
+  }
+
   getAllModels(): ModelOption[] {
-    return [...OPENROUTER_MODELS, ...this.ollamaStatus.models]
+    return [...this.openRouterModels, ...this.ollamaStatus.models]
   }
 
   isLocalModel(modelId: string): boolean {
@@ -53,9 +64,20 @@ export class ModelProviderService {
     return { ok: true }
   }
 
+  async refreshOpenRouterModels(): Promise<{ models: ModelOption[]; error?: string }> {
+    const result = await fetchOpenRouterModels(this.env)
+    this.openRouterModels = result.models
+    this.openRouterError = result.error
+    return { models: this.getAllModels(), error: result.error }
+  }
+
   async refreshOllama(): Promise<{ ollama: OllamaStatus; models: ModelOption[] }> {
     this.ollamaStatus = await probeOllama(this.env.OLLAMA_BASE_URL, this.env.OLLAMA_TIMEOUT_MS)
     return { ollama: this.ollamaStatus, models: this.getAllModels() }
+  }
+
+  async fetchRealBilling(): Promise<BillingSnapshot> {
+    return fetchOpenRouterBilling(this.env)
   }
 
   resolveModel(modelId: string): Model<BaseModelConfig> {
