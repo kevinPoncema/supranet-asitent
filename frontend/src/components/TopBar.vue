@@ -1,12 +1,9 @@
 <script setup lang="ts">
 import { computed } from 'vue'
 import { useBatnetSocket } from '../composables/useBatnetSocket'
+import { useFloatingWindows, type FloatingWindowId } from '../composables/useFloatingWindows'
 import { useTacticalClock } from '../composables/useTacticalClock'
 import type { TacticalRouteName, UiExperienceMode } from '../types/batnet-ws'
-
-defineProps<{
-  compact?: boolean
-}>()
 
 const emit = defineEmits<{
   (e: 'change-mode', mode: UiExperienceMode): void
@@ -14,14 +11,15 @@ const emit = defineEmits<{
   (e: 'open-config'): void
 }>()
 
-const { state, activeModel, toggleCacheStatus } = useBatnetSocket()
+const { state, activeModel } = useBatnetSocket()
+const { windows, toggleWindow } = useFloatingWindows()
 const { utcTime } = useTacticalClock()
 
 const connectionLabel = computed(() => {
   if (state.connectionStatus === 'connecting') return 'CONECTANDO...'
   if (state.connectionStatus === 'reconnecting') return 'RECONECTANDO...'
   if (state.connectionStatus === 'error') return 'ERROR WS'
-  if (state.connectionStatus === 'disconnected') return 'DESCONECTADO'
+  if (state.connectionStatus === 'disconnected') return 'OFFLINE'
   return state.transportMode === 'mock' ? 'WS SIMULADO' : 'WS EN VIVO'
 })
 
@@ -44,14 +42,20 @@ const balanceLabel = computed(() => {
   if (state.billing.balanceUsd === null || state.billing.balanceUsd === undefined) return '—'
   return `$${state.billing.balanceUsd.toFixed(2)}`
 })
+
+const FLOAT_BUTTONS: Array<{ id: FloatingWindowId; label: string; icon: string }> = [
+  { id: 'telemetry', label: 'Telemetría', icon: 'monitoring' },
+  { id: 'mcp', label: 'MCP', icon: 'hub' },
+  { id: 'files', label: 'Archivos I/O', icon: 'folder_data' },
+]
 </script>
 
 <template>
   <header
-    class="shrink-0 bg-surface-container-low/95 border border-outline chamfer-sm px-gutter-md py-gutter-xs flex flex-wrap items-center justify-between gap-gutter-sm"
+    class="shrink-0 bg-surface-container-low/95 border border-outline chamfer-sm px-gutter-md py-gutter-xs flex flex-wrap items-center justify-between gap-gutter-xs"
   >
     <!-- Identidad y estado de enlace -->
-    <div class="flex items-center gap-gutter-md min-w-0">
+    <div class="flex items-center gap-gutter-sm min-w-0">
       <button
         type="button"
         class="flex items-center gap-gutter-xs cursor-pointer hover:opacity-90 transition-opacity"
@@ -81,21 +85,13 @@ const balanceLabel = computed(() => {
           {{ connectionLabel }}
         </span>
       </div>
-
-      <span
-        v-if="state.experienceMode === 'utility'"
-        class="hidden md:inline-block font-label text-label-sm text-secondary uppercase whitespace-nowrap"
-      >
-        3D OFF
-      </span>
     </div>
 
-    <!-- Acciones rápidas y selector de 3 modos -->
+    <!-- Navegación, ventanas flotantes, métricas y selector de modo -->
     <div class="flex flex-wrap items-center gap-gutter-xs">
-      <!-- Navegación Muro / Mando -->
+      <!-- MURO | MANDO -->
       <nav
-        v-if="state.experienceMode !== 'utility'"
-        class="flex items-center bg-surface-container-lowest border border-outline-variant rounded-sm p-0.5 mr-gutter-xs"
+        class="flex items-center bg-surface-container-lowest border border-outline-variant rounded-sm p-0.5"
         aria-label="Vistas principales"
       >
         <button
@@ -124,61 +120,63 @@ const balanceLabel = computed(() => {
         </button>
       </nav>
 
-      <!-- Acceso directo desde cualquier modo al Editor JSON MCP + Directorio -->
+      <!-- Acceso rápido MCP / Dir -->
       <button
-        v-if="!compact"
         type="button"
         class="inline-flex items-center gap-1 bg-surface-container px-gutter-sm py-0.5 border border-outline hover:border-primary rounded-sm cursor-pointer transition-colors text-primary"
-        title="Editar JSON de MCP y Directorio de Trabajo (escritura)"
+        title="Editor JSON de MCP y Directorio de Escritura"
         @click="emit('open-config')"
       >
-        <span class="material-symbols-outlined text-label-lg" aria-hidden="true">tune</span>
+        <span class="material-symbols-outlined text-[15px]" aria-hidden="true">tune</span>
         <span class="font-label text-label-sm uppercase whitespace-nowrap">MCP / Dir</span>
       </button>
 
-      <!-- Modelo activo -->
-      <div
-        v-if="!compact"
-        class="hidden xl:flex items-center gap-gutter-xs bg-surface-container px-gutter-sm py-0.5 border border-outline-variant rounded-sm max-w-[200px]"
-      >
-        <span class="material-symbols-outlined text-on-surface-variant text-label-lg shrink-0" aria-hidden="true">
-          memory
-        </span>
-        <span class="font-label text-label-sm text-on-surface uppercase truncate">
-          {{ shortModelName }}
-        </span>
+      <!-- Botones compactos para ventanas flotantes movibles -->
+      <div class="flex items-center gap-1 bg-surface-container-lowest border border-outline-variant rounded-sm p-0.5">
+        <button
+          v-for="btn in FLOAT_BUTTONS"
+          :key="btn.id"
+          type="button"
+          class="relative inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-sm font-label text-label-sm uppercase cursor-pointer transition-colors whitespace-nowrap"
+          :class="
+            windows[btn.id].open && !windows[btn.id].minimized
+              ? 'bg-surface-container-high text-primary border border-steel-blue'
+              : 'text-on-surface-variant hover:text-on-surface border border-transparent'
+          "
+          :title="`Abrir / enfocar ventana ${btn.label}`"
+          @click="toggleWindow(btn.id)"
+        >
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">{{ btn.icon }}</span>
+          <span class="hidden md:inline">{{ btn.label }}</span>
+          <span
+            v-if="windows[btn.id].unread"
+            class="absolute -top-0.5 -right-0.5 w-2 h-2 rounded-full bg-secondary"
+            aria-label="Nueva actividad"
+          />
+        </button>
       </div>
 
-      <!-- Caché (solo toggleable en modo mock) -->
-      <button
-        v-if="state.transportMode === 'mock'"
-        type="button"
-        class="flex items-center gap-gutter-xs bg-surface-container px-gutter-sm py-0.5 border border-outline-variant hover:border-primary rounded-sm cursor-pointer transition-colors"
-        title="Alternar caché simulada HIT / MISS"
-        @click="toggleCacheStatus"
-      >
-        <span
-          class="font-label text-label-sm tabular-nums uppercase whitespace-nowrap"
-          :class="state.cacheStatus === 'HIT' ? 'text-primary' : 'text-secondary'"
-        >
-          CACHÉ: {{ state.cacheStatus }} {{ state.cacheHitRate }}%
-        </span>
-      </button>
+      <!-- Modelo activo compacto -->
+      <div class="hidden xl:flex items-center gap-1 bg-surface-container px-gutter-sm py-0.5 border border-outline-variant rounded-sm max-w-[180px]">
+        <span class="material-symbols-outlined text-on-surface-variant text-[14px] shrink-0" aria-hidden="true">memory</span>
+        <span class="font-label text-label-sm text-on-surface uppercase truncate">{{ shortModelName }}</span>
+      </div>
+
+      <!-- Latencia real -->
       <div
-        v-else-if="!compact && state.latencyMs > 0"
-        class="hidden md:flex items-center bg-surface-container px-gutter-sm py-0.5 border border-outline-variant rounded-sm"
+        v-if="state.latencyMs > 0"
+        class="hidden lg:flex items-center bg-surface-container px-gutter-sm py-0.5 border border-outline-variant rounded-sm"
       >
         <span class="font-label text-label-sm text-on-surface-variant tabular-nums whitespace-nowrap">
           {{ state.latencyMs }} ms
         </span>
       </div>
 
-      <!-- Saldo real de OpenRouter (o — si no hay datos) -->
+      <!-- Saldo real de OpenRouter -->
       <button
-        v-if="!compact"
         type="button"
-        class="hidden lg:flex items-center bg-surface-container px-gutter-sm py-0.5 border border-outline-variant hover:border-secondary rounded-sm cursor-pointer transition-colors"
-        title="Saldo real consultado en OpenRouter"
+        class="hidden sm:flex items-center bg-surface-container px-gutter-sm py-0.5 border border-outline-variant hover:border-secondary rounded-sm cursor-pointer transition-colors"
+        title="Saldo real en OpenRouter"
         @click="emit('navigate', 'command_center')"
       >
         <span class="font-label text-label-sm text-secondary tabular-nums whitespace-nowrap">
@@ -187,23 +185,16 @@ const balanceLabel = computed(() => {
       </button>
 
       <!-- Reloj UTC -->
-      <div
-        v-if="!compact"
-        class="hidden 2xl:flex items-center gap-gutter-xs bg-surface-container-lowest px-gutter-sm py-0.5 border border-outline-variant rounded-sm"
-      >
-        <span class="material-symbols-outlined text-secondary text-label-lg" aria-hidden="true">
-          schedule
-        </span>
-        <time class="font-label text-label-sm text-on-surface tabular-nums whitespace-nowrap">
-          {{ utcTime }}
-        </time>
+      <div class="hidden 2xl:flex items-center gap-1 bg-surface-container-lowest px-gutter-sm py-0.5 border border-outline-variant rounded-sm">
+        <span class="material-symbols-outlined text-secondary text-[14px]" aria-hidden="true">schedule</span>
+        <time class="font-label text-label-sm text-on-surface tabular-nums whitespace-nowrap">{{ utcTime }}</time>
       </div>
 
-      <!-- Selector de 3 modos: Aura / Estándar / Utilitario -->
+      <!-- Toggle AURA (3D Hero → PiP) | ESTÁNDAR (sin 3D, ultra limpio) -->
       <div
         class="flex items-center bg-surface-container-lowest border border-outline rounded-sm p-0.5"
         role="group"
-        aria-label="Selector de modo de visualización"
+        aria-label="Modo de render 3D"
       >
         <button
           type="button"
@@ -213,10 +204,10 @@ const balanceLabel = computed(() => {
               ? 'bg-primary text-on-primary'
               : 'text-on-surface-variant hover:text-primary'
           "
-          title="Modo Aura: Súper computadora 3D con la UI real dentro de su pantalla"
+          title="Modo Aura: Núcleo 3D adaptativo (Hero en chat vacío, PiP con mensajes)"
           @click="emit('change-mode', 'aura')"
         >
-          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">deployed_code</span>
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">deployed_code</span>
           <span>Aura</span>
         </button>
 
@@ -224,30 +215,15 @@ const balanceLabel = computed(() => {
           type="button"
           class="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-sm font-label text-label-sm uppercase cursor-pointer transition-colors whitespace-nowrap"
           :class="
-            state.experienceMode === 'standard'
+            state.experienceMode !== 'aura'
               ? 'bg-primary text-on-primary'
               : 'text-on-surface-variant hover:text-primary'
           "
-          title="Modo Estándar: UI táctica completa con animaciones"
+          title="Modo Estándar: apaga el render 3D para lectura ultra limpia"
           @click="emit('change-mode', 'standard')"
         >
-          <span class="material-symbols-outlined text-label-lg" aria-hidden="true">dashboard</span>
+          <span class="material-symbols-outlined text-[14px]" aria-hidden="true">dashboard</span>
           <span>Estándar</span>
-        </button>
-
-        <button
-          type="button"
-          class="inline-flex items-center gap-1 px-gutter-sm py-0.5 rounded-sm font-label text-label-sm uppercase cursor-pointer transition-colors whitespace-nowrap"
-          :class="
-            state.experienceMode === 'utility'
-              ? 'bg-secondary text-on-secondary'
-              : 'text-secondary hover:bg-surface-container-high'
-          "
-          title="Modo 💤 Utilitario: Chat simple sin render 3D"
-          @click="emit('change-mode', 'utility')"
-        >
-          <span>💤</span>
-          <span class="hidden sm:inline">Chat</span>
         </button>
       </div>
     </div>

@@ -1,16 +1,19 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
+import { onMounted, onUnmounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import { useBatnetSocket } from './composables/useBatnetSocket'
+import { useFloatingWindows } from './composables/useFloatingWindows'
 import { useVoiceCommands } from './composables/useVoiceCommands'
 import type { TacticalRouteName, UiExperienceMode } from './types/batnet-ws'
+import FloatingWindow from './components/FloatingWindow.vue'
 import QuickConfigModal from './components/QuickConfigModal.vue'
-import SupercomputerScene from './components/SupercomputerScene.vue'
 import TopBar from './components/TopBar.vue'
 import VoiceHudPill from './components/VoiceHudPill.vue'
+import FilesIoPanel from './components/panels/FilesIoPanel.vue'
+import McpNodesPanel from './components/panels/McpNodesPanel.vue'
+import TelemetryPanel from './components/panels/TelemetryPanel.vue'
 import CommandCenterView from './components/views/CommandCenterView.vue'
 import TacticalWallView from './components/views/TacticalWallView.vue'
-import UtilityChatView from './components/views/UtilityChatView.vue'
 
 const route = useRoute()
 const router = useRouter()
@@ -18,48 +21,33 @@ const showQuickConfig = ref(false)
 
 const {
   state,
-  activeModel,
   healthyMcpCount,
   initConnection,
   disposeConnection,
   submitCommand,
   cancelCommand,
   respondApproval,
+  triggerDebugState,
   setExperienceMode,
   notifyUiModeChange,
 } = useBatnetSocket()
 
+const { markUnread, closeFocused } = useFloatingWindows()
 const { startListening, registerHandlers } = useVoiceCommands()
 
-const shortModelLabel = computed(() =>
-  (activeModel.value?.name ?? state.activeModelId).replace(' // OpenRouter', '')
-)
-
 function navigateTo(target: TacticalRouteName) {
-  if (target === 'utility') {
-    handleChangeMode('utility')
-    return
-  }
-  if (state.experienceMode === 'utility') {
-    setExperienceMode('standard')
-  }
-  notifyUiModeChange(target)
-  const path = target === 'command_center' ? '/centro-mando' : '/'
+  const nextRoute: TacticalRouteName = target === 'command_center' ? 'command_center' : 'tactical'
+  notifyUiModeChange(nextRoute)
+  const path = nextRoute === 'command_center' ? '/centro-mando' : '/'
   if (route.path !== path) {
     void router.push(path)
   }
 }
 
 function handleChangeMode(mode: UiExperienceMode) {
-  setExperienceMode(mode)
-  if (mode === 'utility') {
-    if (route.path !== '/utilitario') void router.push('/utilitario')
-  } else {
-    const nextRoute: TacticalRouteName =
-      state.activeRoute === 'command_center' ? 'command_center' : 'tactical'
-    notifyUiModeChange(nextRoute)
-    const path = nextRoute === 'command_center' ? '/centro-mando' : '/'
-    if (route.path !== path) void router.push(path)
+  setExperienceMode(mode === 'aura' ? 'aura' : 'standard')
+  if (route.path === '/utilitario') {
+    void router.push('/')
   }
 }
 
@@ -74,16 +62,42 @@ function toggleVoice() {
   })
 }
 
+function onKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape') {
+    if (showQuickConfig.value) {
+      showQuickConfig.value = false
+    } else {
+      closeFocused()
+    }
+  }
+}
+
+// Indicadores sutiles de actividad nueva mientras una ventana flotante está cerrada
+watch(
+  () => state.files.length,
+  (next, prev) => {
+    if (prev > 0 && next > prev) markUnread('files')
+  }
+)
+watch(
+  () => state.logs[0]?.id,
+  () => {
+    if (state.logs[0]?.level === 'ERROR') markUnread('telemetry')
+  }
+)
+watch(
+  () => state.mcpValidation?.message,
+  (msg) => {
+    if (msg) markUnread('mcp')
+  }
+)
+
 watch(
   () => route.name,
   (name) => {
-    if (name === 'utility') {
-      if (state.experienceMode !== 'utility') setExperienceMode('utility')
-    } else if (name === 'command_center') {
-      if (state.experienceMode === 'utility') setExperienceMode('standard')
+    if (name === 'command_center') {
       notifyUiModeChange('command_center')
-    } else if (name === 'tactical') {
-      if (state.experienceMode === 'utility') setExperienceMode('standard')
+    } else {
       notifyUiModeChange('tactical')
     }
   }
@@ -91,6 +105,7 @@ watch(
 
 onMounted(() => {
   initConnection()
+  window.addEventListener('keydown', onKeyDown)
   registerHandlers({
     onCommandText: (text) => submitCommand(text),
     onSwitchMode: (mode) => handleChangeMode(mode),
@@ -102,6 +117,7 @@ onMounted(() => {
 })
 
 onUnmounted(() => {
+  window.removeEventListener('keydown', onKeyDown)
   disposeConnection()
 })
 </script>
@@ -111,50 +127,51 @@ onUnmounted(() => {
   <div class="pointer-events-none fixed inset-0 z-40 scanlines" aria-hidden="true" />
 
   <div class="min-h-screen lg:h-screen lg:overflow-hidden flex flex-col bg-surface text-on-surface p-gutter-sm gap-gutter-sm">
-    <!-- Barra superior siempre visible -->
+    <!-- Barra superior fina con acceso a ventanas flotantes -->
     <TopBar
       @change-mode="handleChangeMode"
       @navigate="navigateTo"
       @open-config="showQuickConfig = true"
     />
 
-    <!-- MODO AURA: Súper computadora 3D completa con la UI real de Vue montada DENTRO de su pantalla -->
-    <div v-if="state.experienceMode === 'aura'" class="flex-1 min-h-0 relative chamfer-panel border border-outline overflow-hidden">
-      <SupercomputerScene
-        :visual-state="state.visualState"
-        :mcp-ok-count="healthyMcpCount"
-        :mcp-total-count="state.mcpNodes.length"
-        :model-name="shortModelLabel"
-        :cache-status="state.cacheStatus"
-        :cache-hit-rate="state.cacheHitRate"
-        :latency-ms="state.latencyMs"
-        :balance-usd="state.billing.balanceUsd ?? 0"
-        :pulse-boost="state.pulseBoost"
-      >
-        <div class="w-full h-full flex flex-col bg-surface p-gutter-sm gap-gutter-sm overflow-hidden">
-          <TopBar
-            compact
-            @change-mode="handleChangeMode"
-            @navigate="navigateTo"
-            @open-config="showQuickConfig = true"
-          />
-          <CommandCenterView v-if="state.activeRoute === 'command_center'" inside-aura />
-          <TacticalWallView v-else inside-aura @toggle-voice="toggleVoice" />
-        </div>
-      </SupercomputerScene>
-    </div>
-
-    <!-- MODO ESTÁNDAR: UI completa con animaciones y escena WebGL del núcleo neuronal -->
-    <template v-else-if="state.experienceMode === 'standard'">
-      <CommandCenterView v-if="state.activeRoute === 'command_center'" />
-      <TacticalWallView v-else @toggle-voice="toggleVoice" />
-    </template>
-
-    <!-- MODO 💤 UTILITARIO: Desmonta TODO el 3D (v-if) para ahorrar CPU/GPU -->
-    <UtilityChatView v-else @toggle-voice="toggleVoice" />
+    <!-- Vistas principales -->
+    <CommandCenterView v-if="state.activeRoute === 'command_center'" />
+    <TacticalWallView
+      v-else
+      :show3d="state.experienceMode === 'aura'"
+      @toggle-voice="toggleVoice"
+    />
   </div>
 
-  <!-- Modal rápido accesible desde cualquier modo: Editor JSON de MCP y Directorio de Trabajo -->
+  <!-- Ventanas flotantes movibles, redimensionables y NO bloqueantes -->
+  <FloatingWindow window-id="telemetry">
+    <TelemetryPanel
+      :series="state.telemetrySeries"
+      :tokens-per-sec="state.tokensPerSec"
+      :logs="state.logs"
+      :visual-state="state.visualState"
+      @trigger-state="triggerDebugState"
+    />
+  </FloatingWindow>
+
+  <FloatingWindow window-id="mcp">
+    <McpNodesPanel
+      :nodes="state.mcpNodes"
+      :healthy-count="healthyMcpCount"
+      :latency-ms="state.latencyMs"
+      :target-node-id="state.targetNodeId"
+      :highlighted="state.focusPanel === 'mcp'"
+    />
+  </FloatingWindow>
+
+  <FloatingWindow window-id="files">
+    <FilesIoPanel
+      :files="state.files"
+      :highlighted="state.focusPanel === 'files'"
+    />
+  </FloatingWindow>
+
+  <!-- Modal rápido Editor JSON de MCP y Directorio de Trabajo -->
   <QuickConfigModal :open="showQuickConfig" @close="showQuickConfig = false" />
 
   <!-- Indicador flotante de comandos de voz -->

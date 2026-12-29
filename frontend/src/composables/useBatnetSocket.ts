@@ -4,6 +4,7 @@ import {
   type AgentVisualState,
   type BillingSnapshot,
   type ChatMessage,
+  type ChatSummary,
   type ConnectionStatus,
   type FileActivityItem,
   type FocusPanel,
@@ -81,6 +82,8 @@ const state = reactive({
   reasoningChunk: '',
   activeCommandId: null as string | null,
   messages: [] as ChatMessage[],
+  chats: [] as ChatSummary[],
+  activeChatId: null as string | null,
   pulseBoost: 0,
 })
 
@@ -131,6 +134,12 @@ function handleServerEvent(event: ServerWsEvent): void {
       state.billing = event.payload.billing
       state.pendingApproval = event.payload.pendingApproval
       state.messages = event.payload.messages
+      if (event.payload.chats) {
+        state.chats = event.payload.chats
+      }
+      if (event.payload.activeChatId !== undefined) {
+        state.activeChatId = event.payload.activeChatId
+      }
       state.initialized = true
       break
 
@@ -225,8 +234,7 @@ function handleServerEvent(event: ServerWsEvent): void {
       break
 
     case 'mail.updated':
-      state.emails = event.payload.emails
-      state.highlightedMailId = event.payload.highlightedId ?? null
+      // Panel COMMS // CORREO retirado de la UI; ignorar silenciosamente eventos heredados.
       break
 
     case 'approval.required':
@@ -254,6 +262,18 @@ function handleServerEvent(event: ServerWsEvent): void {
       state.workspaceFeedback = {
         valid: event.payload.valid,
         message: event.payload.message,
+      }
+      break
+
+    case 'chats.updated':
+      state.chats = event.payload.chats
+      state.activeChatId = event.payload.activeChatId
+      break
+
+    case 'chat.messages':
+      if (state.activeChatId === event.payload.chatId || !state.activeChatId) {
+        state.activeChatId = event.payload.chatId
+        state.messages = event.payload.messages
       }
       break
 
@@ -421,6 +441,33 @@ function updateWorkspaceRoot(workspaceRoot: string): void {
   transport.send(createEnvelope('config.workspace.update', state.sessionId, { workspaceRoot }))
 }
 
+function createChat(title?: string): void {
+  transport.send(
+    createEnvelope('chat.create', state.sessionId, {
+      title,
+      modelId: state.activeModelId,
+    })
+  )
+}
+
+function selectChat(chatId: string): void {
+  transport.send(createEnvelope('chat.select', state.sessionId, { chatId }))
+}
+
+function renameChat(chatId: string, title: string): void {
+  transport.send(createEnvelope('chat.rename', state.sessionId, { chatId, title }))
+}
+
+function deleteChat(chatId: string): void {
+  transport.send(createEnvelope('chat.delete', state.sessionId, { chatId }))
+}
+
+function editMessage(chatId: string, messageId: string, content: string): void {
+  transport.send(
+    createEnvelope('chat.message.edit', state.sessionId, { chatId, messageId, content })
+  )
+}
+
 function notifyUiModeChange(mode: WsUiMode): void {
   state.activeRoute = mode
   transport.send(createEnvelope('ui.mode.change', state.sessionId, { mode }))
@@ -477,6 +524,11 @@ export function useBatnetSocket() {
     refreshOllamaModels,
     refreshBilling,
     updateWorkspaceRoot,
+    createChat,
+    selectChat,
+    renameChat,
+    deleteChat,
+    editMessage,
     notifyUiModeChange,
     setExperienceMode,
     toggleCacheStatus,
