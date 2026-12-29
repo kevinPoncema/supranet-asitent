@@ -33,7 +33,17 @@ export type FocusPanel = 'files' | 'comms' | 'mcp' | 'telemetry' | null
 
 export type LogLevel = 'OK' | 'TOOL' | 'MAIL' | 'RAZONANDO' | 'ERROR'
 
-export type ToolCategory = 'generic' | 'read_file' | 'write_file' | 'read_mail'
+export type ToolCategory =
+  | 'generic'
+  | 'read_file'
+  | 'write_file'
+  | 'edit_file'
+  | 'read_mail'
+  | 'run_command'
+  | 'git'
+  | 'system'
+  | 'web'
+  | 'memory'
 
 export interface WsEnvelope<TType extends string, TPayload> {
   eventId: string
@@ -138,6 +148,10 @@ export interface PendingApproval {
   targetPath: string
   summary: string
   severity: 'high' | 'critical'
+  risk?: 'low' | 'medium' | 'high' | 'critical'
+  argsSummary?: string
+  diffPreview?: string
+  commandPreview?: string
 }
 
 export interface ChatToolChip {
